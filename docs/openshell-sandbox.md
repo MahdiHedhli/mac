@@ -188,6 +188,13 @@ the sandbox**:
    the replacement is lost with the sandbox. `bootstrap-openshell.sh` only
    uploads Codex file auth when `MAC_OPENSHELL_UPLOAD_CODEX_AUTH=1`, and the
    executor only probes that auth when `MAC_OPENSHELL_ALLOW_CODEX_FILE_AUTH=1`.
+
+   > **Production default — keep file-auth upload disabled.**
+   > Leave `MAC_OPENSHELL_UPLOAD_CODEX_AUTH` and `MAC_OPENSHELL_ALLOW_CODEX_FILE_AUTH`
+   > at their default of `0` on all fleet nodes. Enabling them risks refresh-token
+   > rotation loss across throwaway sandboxes and is only appropriate for an
+   > explicit, operator-supervised debug run. Re-disable both flags immediately
+   > after the debug session ends.
 3. **Baseline repo tools present** — the MAC OpenShell image installs `git`,
    `gh`, and `codegraph`; custom images must provide the same baseline if they
    are used for repository work.
