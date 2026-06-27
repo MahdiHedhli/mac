@@ -876,6 +876,176 @@ def cmd_fleet_build_distribution(args: argparse.Namespace) -> None:
     _print(_plane(args).fleet_build_distribution())
 
 
+def cmd_fleet_move_agent(args: argparse.Namespace) -> None:
+    """Move an agent between fleets: rewrite fleets.yaml + optionally redeploy.
+
+    Dry-run by default (prints the plan and validates source/target).  Pass
+    --execute to actually mutate fleets.yaml, run the redeploy, and reconcile
+    DB membership (add to target fleet, remove from source fleet).
+
+    --from and --to accept EITHER the fleets.yaml registry key (hub-agent
+    name) OR the fleet_name field; both forms are resolved automatically.
+
+    In dry-run the command validates that the target fleet has a real hub_url
+    and fails loudly (non-zero) when the target cannot be resolved or has a
+    placeholder hub_url.
+
+    Use --plan-only to always emit the plan without executing, even when
+    --execute is also present.
+    """
+    from mac.fleet_move import (
+        execute_fleet_move,
+        find_agent_fleet,
+        plan_fleet_move,
+        render_move_plan,
+        resolve_fleet_key,
+    )
+    from mac.hermes_config_surface import registry_path
+
+    reg_path = registry_path()
+
+    try:
+        import yaml  # type: ignore[import]
+    except ImportError as exc:
+        raise SystemExit("PyYAML is required for fleet move-agent") from exc
+
+    registry = yaml.safe_load(reg_path.read_text(encoding="utf-8")) or {}
+
+    agent_name = args.agent
+
+    # Resolve --from: accept either registry key or fleet_name.
+    from_fleet = args.from_fleet
+    if from_fleet:
+        resolved = resolve_fleet_key(registry, from_fleet)
+        if resolved is None:
+            raise SystemExit(
+                "--from %r did not match any fleet key or fleet_name in %s"
+                % (from_fleet, reg_path)
+            )
+        if resolved != from_fleet:
+            print("resolved --from %r -> registry key %r" % (from_fleet, resolved))
+        from_fleet = resolved
+    else:
+        # Auto-detect source fleet when --from is omitted.
+        from_fleet = find_agent_fleet(registry, agent_name)
+        if not from_fleet:
+            raise SystemExit(
+                "agent %r not found in any fleet in %s; "
+                "pass --from to specify the source fleet" % (agent_name, reg_path)
+            )
+        print("auto-detected source fleet: %s" % from_fleet)
+
+    # Resolve --to: accept either registry key or fleet_name.
+    to_fleet_raw = args.to_fleet
+    to_fleet = resolve_fleet_key(registry, to_fleet_raw)
+    if to_fleet is None:
+        raise SystemExit(
+            "--to %r did not match any fleet key or fleet_name in %s"
+            % (to_fleet_raw, reg_path)
+        )
+    if to_fleet != to_fleet_raw:
+        print("resolved --to %r -> registry key %r" % (to_fleet_raw, to_fleet))
+
+    plan_only = getattr(args, "plan_only", False)
+
+    if not args.execute or plan_only:
+        # Dry-run / plan-only: use execute_fleet_move with dry_run=True so that
+        # hub_url validation runs and we fail loudly on placeholder targets.
+        result = execute_fleet_move(
+            agent_name,
+            from_fleet,
+            to_fleet,
+            fleets_config=reg_path,
+            to_os=args.to_os,
+            dry_run=True,
+            reconcile_db=not args.no_db_reconcile,
+            hub_url=args.hub_url or None,
+            plan_only=plan_only,
+        )
+        if not result.get("ok"):
+            raise SystemExit(
+                "fleet move-agent (dry-run) validation failed: %s" % result.get("error")
+            )
+        if result.get("idempotent"):
+            print(result["message"])
+            return
+        # Also print the human-readable step plan.
+        steps = plan_fleet_move(
+            agent_name, from_fleet, to_fleet, registry,
+            reconcile_db=not args.no_db_reconcile,
+        )
+        print(render_move_plan(agent_name, from_fleet, to_fleet, steps))
+        if result.get("redeploy_cmd"):
+            print("")
+            print("Redeploy command: %s" % result["redeploy_cmd"])
+        if result.get("db_reconcile_cmds"):
+            print("")
+            print("DB reconcile (run after agent re-registers):")
+            for cmd in result["db_reconcile_cmds"]:
+                print("  %s" % cmd)
+        return
+
+    # --execute path: live execution.
+    hub_token = (
+        os.environ.get("MAC_API_TOKEN")
+        or os.environ.get("MAC_WORKER_TOKEN")
+        or None
+    )
+
+    result = execute_fleet_move(
+        agent_name,
+        from_fleet,
+        to_fleet,
+        fleets_config=reg_path,
+        to_os=args.to_os,
+        dry_run=False,
+        reconcile_db=not args.no_db_reconcile,
+        hub_url=args.hub_url or None,
+        hub_token=hub_token,
+    )
+
+    if not result.get("ok"):
+        raise SystemExit("fleet move-agent failed: %s" % result.get("error"))
+
+    if result.get("idempotent"):
+        print(result["message"])
+        return
+
+    print("agent %r moved: %s -> %s" % (agent_name, from_fleet, to_fleet))
+    if result.get("backup"):
+        print("registry backed up to %s" % result["backup"])
+    if result.get("registry_written"):
+        print("registry written to %s" % result["registry_written"])
+
+    # Report redeploy outcome.
+    redeploy_r = result.get("redeploy_result") or {}
+    if redeploy_r:
+        rc = redeploy_r.get("returncode", "?")
+        status = "OK" if rc == 0 else "FAILED (exit %s)" % rc
+        print("redeploy: %s" % status)
+
+    # Report DB reconcile outcome.
+    db_rec = result.get("db_reconcile") or {}
+    if db_rec:
+        if db_rec.get("ok"):
+            print(
+                "DB reconcile: OK (added to %s, removed from %s)"
+                % (to_fleet, from_fleet)
+            )
+        else:
+            print("DB reconcile: partial/failed — %s" % db_rec.get("errors"))
+
+    if result.get("db_reconcile_warning"):
+        print("")
+        print("WARNING: %s" % result["db_reconcile_warning"])
+
+    if result.get("next_steps"):
+        print("")
+        print("Next steps:")
+        for step in result.get("next_steps") or []:
+            print("  %s" % step)
+
+
 def _sender_agent_id(args: argparse.Namespace) -> str:
     sender = (
         getattr(args, "sender_agent_id", None)
@@ -3313,6 +3483,66 @@ def build_parser() -> argparse.ArgumentParser:
         help="client env file to update (default ~/.mac/.env)",
     )
     _set(cmd_fleet_rotate_token, fleet_rotate_token)
+
+    fleet_move = fleet.add_parser(
+        "move-agent",
+        help=(
+            "move an agent between fleets: rewrite fleets.yaml entry, "
+            "print redeploy command, and emit DB reconcile commands. "
+            "Dry-run by default; pass --execute to mutate fleets.yaml."
+        ),
+    )
+    fleet_move.add_argument(
+        "--agent",
+        required=True,
+        help="agent name to move (e.g. worker-1)",
+    )
+    fleet_move.add_argument(
+        "--from",
+        dest="from_fleet",
+        default=None,
+        help="source fleet hub-name (default: auto-detect from fleets.yaml)",
+    )
+    fleet_move.add_argument(
+        "--to",
+        dest="to_fleet",
+        required=True,
+        help="target fleet hub-name",
+    )
+    fleet_move.add_argument(
+        "--to-os",
+        default="linux",
+        choices=["linux", "darwin"],
+        help="OS of the agent on the destination (default: linux)",
+    )
+    fleet_move.add_argument(
+        "--hub-url",
+        default="",
+        help=(
+            "override the hub_url written into the agent entry "
+            "(default: inherit from target fleet)"
+        ),
+    )
+    fleet_move.add_argument(
+        "--no-db-reconcile",
+        action="store_true",
+        help="skip DB fleet membership reconcile steps",
+    )
+    fleet_move.add_argument(
+        "--execute",
+        action="store_true",
+        help="actually mutate fleets.yaml, run the redeploy, and reconcile DB (default: dry-run plan only)",
+    )
+    fleet_move.add_argument(
+        "--plan-only",
+        action="store_true",
+        dest="plan_only",
+        help=(
+            "always emit the plan without executing anything, even when --execute is set "
+            "(lets operators inspect before touching live nodes)"
+        ),
+    )
+    _set(cmd_fleet_move_agent, fleet_move)
 
     mood = sub.add_parser(
         "mood",
