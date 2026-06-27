@@ -169,6 +169,10 @@ def test_remote_clone_prefers_local_path_when_both_present(
             return _ok(stdout="")
         if args[:2] == ["rev-parse", "HEAD"]:
             return _ok(stdout=("b" * 40) + "\n")
+        if args[:2] == ["rev-parse", "FETCH_HEAD"]:
+            return _ok(stdout=("b" * 40) + "\n")
+        if args[:1] == ["fetch"]:
+            return _ok()
         if args[:1] == ["worktree"]:
             return _ok()
         if args[:1] == ["remote"]:
@@ -358,3 +362,286 @@ def test_repository_push_remote_prefers_canonical_and_redacts_display(
 
     assert remote == "https://x-access-token:ghtok@github.com/org/repo.git"
     assert display == "https://x-access-token:<redacted>@github.com/org/repo.git"
+
+
+# ---------------------------------------------------------------------------
+# Tests for the stale-base fix: local-path worktree must fetch canonical
+# remote HEAD and use FETCH_HEAD as the base, not stale local HEAD.
+# ---------------------------------------------------------------------------
+
+import subprocess as _subprocess
+
+
+def _make_local_git_fixture(tmp_path: Path):
+    """Create a minimal local bare-origin + work clone for fetch-path tests.
+
+    Returns (origin_path, work_path, initial_sha).
+    """
+    origin = tmp_path / "origin.git"
+    seed = tmp_path / "seed"
+    work = tmp_path / "work"
+
+    _subprocess.run(["git", "init", "--bare", str(origin)], check=True, capture_output=True)
+    _subprocess.run(["git", "init", str(seed)], check=True, capture_output=True)
+    _subprocess.run(["git", "-C", str(seed), "config", "user.email", "mac-tests@example.invalid"], check=True, capture_output=True)
+    _subprocess.run(["git", "-C", str(seed), "config", "user.name", "mac tests"], check=True, capture_output=True)
+    (seed / "README.md").write_text("initial\n", encoding="utf-8")
+    _subprocess.run(["git", "-C", str(seed), "add", "README.md"], check=True, capture_output=True)
+    _subprocess.run(["git", "-C", str(seed), "commit", "-m", "initial"], check=True, capture_output=True)
+    _subprocess.run(["git", "-C", str(seed), "branch", "-M", "main"], check=True, capture_output=True)
+    _subprocess.run(["git", "-C", str(seed), "remote", "add", "origin", str(origin)], check=True, capture_output=True)
+    _subprocess.run(["git", "-C", str(seed), "push", "-u", "origin", "main"], check=True, capture_output=True)
+
+    _subprocess.run(
+        ["git", "clone", "--branch", "main", str(origin), str(work)],
+        check=True, capture_output=True,
+    )
+    initial_sha = _subprocess.run(
+        ["git", "-C", str(work), "rev-parse", "HEAD"],
+        check=True, capture_output=True, text=True,
+    ).stdout.strip()
+    return origin, seed, work, initial_sha
+
+
+def _commit_to_origin(seed: Path, origin: Path, text: str) -> str:
+    """Push a new commit from seed to origin and return the new SHA."""
+    (seed / "README.md").write_text(text, encoding="utf-8")
+    _subprocess.run(["git", "-C", str(seed), "add", "README.md"], check=True, capture_output=True)
+    _subprocess.run(["git", "-C", str(seed), "commit", "-m", "update"], check=True, capture_output=True)
+    _subprocess.run(["git", "-C", str(seed), "push", "origin", "main"], check=True, capture_output=True)
+    return _subprocess.run(
+        ["git", "-C", str(seed), "rev-parse", "HEAD"],
+        check=True, capture_output=True, text=True,
+    ).stdout.strip()
+
+
+def _repo_task_local(repository_path: str) -> Dict[str, Any]:
+    """Task with only a local repository_path (no remote URL in origin)."""
+    return {
+        "id": "task-local",
+        "metadata": {
+            "origin": {
+                "type": "direct_task",
+                "repository_path": repository_path,
+                "repository_contract": {
+                    "schema": "mac.repository_contract.v1",
+                    "project": "test-project",
+                },
+            },
+            "execution_contract": {
+                "schema": "mac.task_execution_contract.v1",
+                "type": "repository",
+            },
+        },
+    }
+
+
+def test_local_worktree_uses_fetched_canonical_head_not_stale_local(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The local-path branch must fetch the canonical remote HEAD and base
+    the task worktree on FETCH_HEAD, even when the local work clone is
+    behind the remote (stale).  This is the core mac-stale-base regression fix.
+    """
+    monkeypatch.delenv("MAC_TASK_WORKTREE_SKIP_FETCH", raising=False)
+
+    _origin, seed, work, stale_sha = _make_local_git_fixture(tmp_path)
+
+    # Advance origin by one commit so `work` is stale by one commit.
+    new_sha = _commit_to_origin(seed, _origin, "updated\n")
+    assert new_sha != stale_sha, "setup error: origin and work should differ"
+
+    # Confirm that work HEAD is still the stale SHA.
+    work_head = _subprocess.run(
+        ["git", "-C", str(work), "rev-parse", "HEAD"],
+        check=True, capture_output=True, text=True,
+    ).stdout.strip()
+    assert work_head == stale_sha, "work should still be on the old commit"
+
+    worker = _make_worker(tmp_path)
+    task = _repo_task_local(str(work))
+    lease = {"id": "lease-fetch-test"}
+    task_dir = tmp_path / "tasks" / "task-local"
+    task_dir.mkdir(parents=True)
+
+    ctx = worker._prepare_repository_worktree(task, lease, task_dir)
+    assert ctx is not None
+    assert ctx["checkout_policy"] == "task_owned_git_worktree"
+    # The worktree base SHA must be the NEW canonical HEAD, not the stale local one.
+    assert ctx["repository_base_sha"] == new_sha, (
+        "worktree must be based on fetched remote HEAD %r, not stale local HEAD %r"
+        % (new_sha, stale_sha)
+    )
+
+    # Verify the worktree itself is actually at the new SHA.
+    worktree_head = _subprocess.run(
+        ["git", "-C", ctx["repository_worktree"], "rev-parse", "HEAD"],
+        check=True, capture_output=True, text=True,
+    ).stdout.strip()
+    assert worktree_head == new_sha, "git worktree HEAD must match fetched SHA"
+
+
+def test_local_worktree_fetch_failure_blocks_task(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """When the remote fetch fails, the worker must raise RuntimeError and
+    must NOT silently fall back to the stale local HEAD.
+    """
+    monkeypatch.delenv("MAC_TASK_WORKTREE_SKIP_FETCH", raising=False)
+
+    local_repo = tmp_path / "work"
+    local_repo.mkdir(parents=True)
+
+    fetch_calls: List[Dict[str, Any]] = []
+
+    def fake_run_git(repo: Path, args: List[str]) -> _subprocess.CompletedProcess[str]:
+        if args[:1] == ["rev-parse"] and "--show-toplevel" in args:
+            return _ok(stdout=str(local_repo) + "\n")
+        if args[:1] == ["rev-parse"] and "--is-inside-work-tree" in args:
+            return _ok(stdout="true\n")
+        if args[:1] == ["status"]:
+            return _ok(stdout="")
+        if args[:1] == ["fetch"]:
+            fetch_calls.append({"args": list(args)})
+            # Simulate a network fetch failure.
+            return _ok.__func__() if False else _subprocess.CompletedProcess(
+                args=args, returncode=128,
+                stdout="", stderr="fatal: unable to connect to remote",
+            )
+        if args[:2] == ["rev-parse", "HEAD"]:
+            return _ok(stdout=("c" * 40) + "\n")
+        return _ok()
+
+    monkeypatch.setattr("mac.worker._run_git", fake_run_git)
+    monkeypatch.setattr("mac.worker._run_git_in", lambda cwd, args: _ok())
+
+    worker = _make_worker(tmp_path)
+    task = _repo_task_local(str(local_repo))
+    lease = {"id": "lease-fetch-fail"}
+    task_dir = tmp_path / "tasks" / "task-fetch-fail"
+    task_dir.mkdir(parents=True)
+
+    import pytest as _pytest
+    with _pytest.raises(RuntimeError, match="refusing to use potentially-stale local HEAD"):
+        worker._prepare_repository_worktree(task, lease, task_dir)
+
+    assert fetch_calls, "fetch must have been attempted before the error"
+
+
+def test_local_worktree_skip_fetch_env_uses_local_head(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """MAC_TASK_WORKTREE_SKIP_FETCH=1 enables the repair/test escape hatch:
+    the worker uses local HEAD and does NOT call fetch.
+    """
+    monkeypatch.setenv("MAC_TASK_WORKTREE_SKIP_FETCH", "1")
+
+    local_repo = tmp_path / "work"
+    local_repo.mkdir(parents=True)
+    local_sha = "d" * 40
+    fetch_calls: List[Dict[str, Any]] = []
+
+    def fake_run_git(repo: Path, args: List[str]) -> _subprocess.CompletedProcess[str]:
+        if args[:1] == ["rev-parse"] and "--show-toplevel" in args:
+            return _ok(stdout=str(local_repo) + "\n")
+        if args[:1] == ["rev-parse"] and "--is-inside-work-tree" in args:
+            return _ok(stdout="true\n")
+        if args[:1] == ["status"]:
+            return _ok(stdout="")
+        if args[:1] == ["fetch"]:
+            fetch_calls.append({"args": list(args)})
+            return _ok()
+        if args[:2] == ["rev-parse", "HEAD"]:
+            return _ok(stdout=local_sha + "\n")
+        if args[:1] == ["worktree"]:
+            return _ok()
+        if args[:1] == ["remote"]:
+            return _ok(stdout="git@host:org/repo.git\n")
+        return _ok()
+
+    monkeypatch.setattr("mac.worker._run_git", fake_run_git)
+    monkeypatch.setattr("mac.worker._run_git_in", lambda cwd, args: _ok())
+
+    worker = _make_worker(tmp_path)
+    task = _repo_task_local(str(local_repo))
+    lease = {"id": "lease-skip-fetch"}
+    task_dir = tmp_path / "tasks" / "task-skip"
+    task_dir.mkdir(parents=True)
+
+    ctx = worker._prepare_repository_worktree(task, lease, task_dir)
+    assert ctx is not None
+    assert ctx["repository_base_sha"] == local_sha
+    assert fetch_calls == [], "fetch must NOT be called when MAC_TASK_WORKTREE_SKIP_FETCH=1"
+
+
+def test_local_worktree_uses_canonical_remote_url_for_fetch(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """When the repository contract carries a canonical_remote_url, the
+    local-path branch must use it (with auth injection) as the fetch remote.
+    """
+    monkeypatch.delenv("MAC_TASK_WORKTREE_SKIP_FETCH", raising=False)
+    monkeypatch.setenv("GH_TOKEN", "ghtok")
+
+    local_repo = tmp_path / "work"
+    local_repo.mkdir(parents=True)
+    fetched_sha = "e" * 40
+    fetch_remotes_seen: List[str] = []
+
+    def fake_run_git(repo: Path, args: List[str]) -> _subprocess.CompletedProcess[str]:
+        if args[:1] == ["rev-parse"] and "--show-toplevel" in args:
+            return _ok(stdout=str(local_repo) + "\n")
+        if args[:1] == ["rev-parse"] and "--is-inside-work-tree" in args:
+            return _ok(stdout="true\n")
+        if args[:1] == ["status"]:
+            return _ok(stdout="")
+        if args[:1] == ["fetch"]:
+            # Capture the remote argument (index 3 after "--no-tags", "--", remote).
+            if len(args) >= 4:
+                fetch_remotes_seen.append(args[3])
+            return _ok()
+        if args[:2] == ["rev-parse", "FETCH_HEAD"]:
+            return _ok(stdout=fetched_sha + "\n")
+        if args[:2] == ["rev-parse", "HEAD"]:
+            return _ok(stdout=("f" * 40) + "\n")
+        if args[:1] == ["worktree"]:
+            return _ok()
+        if args[:1] == ["remote"]:
+            return _ok(stdout="git@host:org/repo.git\n")
+        return _ok()
+
+    monkeypatch.setattr("mac.worker._run_git", fake_run_git)
+    monkeypatch.setattr("mac.worker._run_git_in", lambda cwd, args: _ok())
+
+    # Task with canonical_remote_url in the repository contract.
+    task: Dict[str, Any] = {
+        "id": "task-canonical",
+        "metadata": {
+            "origin": {
+                "type": "direct_task",
+                "repository_path": str(local_repo),
+                "repository_contract": {
+                    "schema": "mac.repository_contract.v1",
+                    "project": "test-project",
+                    "canonical_remote_url": "https://github.com/hub/mac.git",
+                },
+            },
+            "execution_contract": {
+                "schema": "mac.task_execution_contract.v1",
+                "type": "repository",
+            },
+        },
+    }
+    worker = _make_worker(tmp_path)
+    lease = {"id": "lease-canonical"}
+    task_dir = tmp_path / "tasks" / "task-canonical"
+    task_dir.mkdir(parents=True)
+
+    ctx = worker._prepare_repository_worktree(task, lease, task_dir)
+    assert ctx is not None
+    assert ctx["repository_base_sha"] == fetched_sha
+    # The fetch remote must include the token-injected canonical URL.
+    assert len(fetch_remotes_seen) == 1
+    assert "x-access-token:ghtok@github.com" in fetch_remotes_seen[0]
+
+

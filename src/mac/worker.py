@@ -2432,13 +2432,103 @@ class MacWorker:
                 % source_root
             )
 
-        head = _run_git(source_root, ["rev-parse", "HEAD"])
-        if head.returncode != 0 or not head.stdout.strip():
-            raise RuntimeError(
-                "could not resolve repository source HEAD: %s"
-                % ((head.stderr or head.stdout or "").strip() or source_root)
+        # Resolve canonical remote and default branch from the task contract so
+        # we always base the worktree on the fetched remote HEAD rather than the
+        # potentially-stale local HEAD (mac-stale-base fix).
+        #
+        # Fetch order of precedence:
+        #   1. canonical_remote_url from the repository contract
+        #   2. repository_url from the origin block
+        #   3. MAC_TASK_REPO_URL environment variable
+        #   4. "origin" (the remote already configured in source_root)
+        #
+        # The fetch is mandatory.  Set MAC_TASK_WORKTREE_SKIP_FETCH=1 only for
+        # explicit source-remediation tasks or in-test stubs that mock _run_git.
+        skip_fetch = _env_truthy(os.environ.get("MAC_TASK_WORKTREE_SKIP_FETCH"))
+
+        # Determine which remote to fetch from.
+        canonical_remote = _repository_contract_canonical_remote(task)
+        if not canonical_remote:
+            canonical_remote = str(origin.get("repository_url") or "").strip()
+        if not canonical_remote:
+            canonical_remote = os.environ.get("MAC_TASK_REPO_URL", "").strip()
+        # Validate if it looks like an explicit URL; fall back to "origin" label.
+        fetch_remote: str
+        if canonical_remote:
+            try:
+                _validate_git_remote_url(canonical_remote)
+                fetch_remote = _inject_git_remote_auth(canonical_remote)
+            except ValueError:
+                fetch_remote = "origin"
+        else:
+            fetch_remote = "origin"
+
+        # Determine default branch.
+        default_branch = str(origin.get("default_branch") or "").strip()
+        if not default_branch:
+            default_branch = os.environ.get("MAC_TASK_REPO_DEFAULT_BRANCH", "").strip()
+        if not default_branch:
+            default_branch = "main"
+        _validate_git_ref(default_branch)
+
+        if skip_fetch:
+            # Repair/test mode: use local HEAD as-is.
+            head = _run_git(source_root, ["rev-parse", "HEAD"])
+            if head.returncode != 0 or not head.stdout.strip():
+                raise RuntimeError(
+                    "could not resolve repository source HEAD: %s"
+                    % ((head.stderr or head.stdout or "").strip() or source_root)
+                )
+            base_sha = head.stdout.strip()
+            self._observe_log(
+                "worker.repository.worktree_skip_fetch",
+                level="warning",
+                subject_type="task",
+                subject_id=str(task.get("id") or ""),
+                detail={"base_sha": base_sha, "source": "local_head", "skip_fetch": True},
             )
-        base_sha = head.stdout.strip()
+        else:
+            # Fetch the canonical branch so the task worktree is always based
+            # on the verified remote HEAD, never on a stale local checkout.
+            fetch = _run_git(
+                source_root,
+                ["fetch", "--no-tags", "--", fetch_remote, default_branch],
+            )
+            if fetch.returncode != 0:
+                raise RuntimeError(
+                    "could not fetch canonical remote branch %r from %r for task worktree base; "
+                    "refusing to use potentially-stale local HEAD: %s"
+                    % (
+                        default_branch,
+                        fetch_remote,
+                        (fetch.stderr or fetch.stdout or "").strip() or source_root,
+                    )
+                )
+            # Resolve the fetched SHA from FETCH_HEAD (always set after a
+            # branch-specific fetch).
+            fetched_sha_result = _run_git(source_root, ["rev-parse", "FETCH_HEAD"])
+            if fetched_sha_result.returncode != 0 or not fetched_sha_result.stdout.strip():
+                raise RuntimeError(
+                    "could not resolve FETCH_HEAD after fetching %r from %r: %s"
+                    % (
+                        default_branch,
+                        fetch_remote,
+                        (fetched_sha_result.stderr or fetched_sha_result.stdout or "").strip(),
+                    )
+                )
+            base_sha = fetched_sha_result.stdout.strip()
+            self._observe_log(
+                "worker.repository.worktree_base_fetched",
+                subject_type="task",
+                subject_id=str(task.get("id") or ""),
+                detail={
+                    "base_sha": base_sha,
+                    "fetch_remote": fetch_remote if fetch_remote == "origin" else "<remote>",
+                    "default_branch": default_branch,
+                    "source": "fetch_head",
+                },
+            )
+
         branch = _task_worktree_branch(self.agent_id, str(task.get("id") or ""), str(lease.get("id") or ""))
         worktree_dir = task_dir / ("repo-" + _safe_path_component(str(lease.get("id") or "lease")))
         if worktree_dir.exists():
