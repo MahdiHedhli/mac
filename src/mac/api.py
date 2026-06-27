@@ -2878,8 +2878,25 @@ def create_app(
             % "; ".join(app.state.hermes_startup["warnings"])
         )
     ui_dir = Path(__file__).with_name("ui")
-    if ui_dir.exists():
-        app.mount("/ui/assets", StaticFiles(directory=str(ui_dir)), name="ui-assets")
+    # Fleet IDE build output — ide/dist/ at the repository root.  When the
+    # Vite bundle has been built (npm run build inside ide/), we serve it at
+    # /ui in preference to the legacy dashboard shell.  If the build has not
+    # been run (e.g. a developer environment without Node/npm, or a CI run
+    # that only needs the Python contract tests), we fall back gracefully to
+    # the legacy ui_dir so the API contract test keeps passing.
+    _ide_dist = Path(__file__).parents[2] / "ide" / "dist"
+    _ide_index = _ide_dist / "index.html"
+    if _ide_index.exists():
+        # Serve the Fleet IDE bundle — mount its assets directory and override
+        # the /ui index to point at the compiled React/Vite entry point.
+        _ide_assets = _ide_dist / "assets"
+        if _ide_assets.exists():
+            app.mount("/ui/assets", StaticFiles(directory=str(_ide_assets)), name="ui-assets")
+        _active_ui_index = _ide_index
+    else:
+        if ui_dir.exists():
+            app.mount("/ui/assets", StaticFiles(directory=str(ui_dir)), name="ui-assets")
+        _active_ui_index = ui_dir / "index.html"
 
     @app.exception_handler(MACError)
     async def handle_mac_error(request: Any, exc: MACError) -> JSONResponse:
@@ -3112,7 +3129,7 @@ def create_app(
     @app.get("/ui", include_in_schema=False)
     @app.get("/ui/", include_in_schema=False)
     def dashboard() -> FileResponse:
-        return FileResponse(ui_dir / "index.html")
+        return FileResponse(_active_ui_index)
 
     @app.get("/dashboard/state")
     def dashboard_state(

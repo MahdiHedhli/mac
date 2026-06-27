@@ -9,6 +9,11 @@ const HUB = process.env.MAC_API_URL || "http://100.72.16.110:8789";
 
 export default defineConfig({
   plugins: [react()],
+  build: {
+    // Output to ide/dist/ so the FastAPI server can detect and serve it at /ui.
+    // Run `npm run build` inside the ide/ directory to produce the bundle.
+    outDir: "dist",
+  },
   server: {
     port: 5273,
     proxy: {
