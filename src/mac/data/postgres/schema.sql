@@ -1114,6 +1114,23 @@ CREATE TABLE IF NOT EXISTS workflow_run_history (
 );
 CREATE INDEX IF NOT EXISTS idx_workflow_run_history_run ON workflow_run_history (run_id, seq);
 
+-- wf-nr: one row per activated workflow node per run.
+-- UNIQUE(run_id, node_key) enforces idempotent fan-out.
+CREATE TABLE IF NOT EXISTS workflow_node_runs (
+    id TEXT PRIMARY KEY,
+    run_id TEXT NOT NULL REFERENCES workflow_runs(id) ON DELETE CASCADE,
+    node_key TEXT NOT NULL,
+    status TEXT NOT NULL DEFAULT 'pending',
+    task_id TEXT REFERENCES tasks(id) ON DELETE SET NULL,
+    attempt INTEGER NOT NULL DEFAULT 1,
+    activation_decision TEXT,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL,
+    UNIQUE(run_id, node_key)
+);
+CREATE INDEX IF NOT EXISTS idx_workflow_node_runs_run ON workflow_node_runs (run_id, node_key);
+CREATE INDEX IF NOT EXISTS idx_workflow_node_runs_task ON workflow_node_runs (task_id);
+
 CREATE TABLE IF NOT EXISTS agent_provisioning_requests (
     id TEXT PRIMARY KEY,
     status TEXT NOT NULL,

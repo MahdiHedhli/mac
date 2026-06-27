@@ -1246,6 +1246,28 @@ class SQLiteStore:
                 CREATE INDEX IF NOT EXISTS idx_workflow_run_history_run
                     ON workflow_run_history (run_id, seq);
 
+                -- wf-nr: one row per activated workflow node per run.
+                -- Tracks per-node status independently of the tasks table so
+                -- fan-out (multiple parallel nodes per run) can be recorded
+                -- idempotently. UNIQUE(run_id, node_key) enforces that the
+                -- same node is never activated twice in the same run row.
+                CREATE TABLE IF NOT EXISTS workflow_node_runs (
+                    id TEXT PRIMARY KEY,
+                    run_id TEXT NOT NULL REFERENCES workflow_runs(id) ON DELETE CASCADE,
+                    node_key TEXT NOT NULL,
+                    status TEXT NOT NULL DEFAULT 'pending',
+                    task_id TEXT REFERENCES tasks(id) ON DELETE SET NULL,
+                    attempt INTEGER NOT NULL DEFAULT 1,
+                    activation_decision TEXT,
+                    created_at TEXT NOT NULL,
+                    updated_at TEXT NOT NULL,
+                    UNIQUE(run_id, node_key)
+                );
+                CREATE INDEX IF NOT EXISTS idx_workflow_node_runs_run
+                    ON workflow_node_runs (run_id, node_key);
+                CREATE INDEX IF NOT EXISTS idx_workflow_node_runs_task
+                    ON workflow_node_runs (task_id);
+
                 -- Provisioning requests: durable record of "the swarm needs
                 -- an agent it does not have." Surfaced by the dispatcher
                 -- and the default-review workflow when no eligible agent
@@ -1474,6 +1496,30 @@ class SQLiteStore:
         # PR2c (spec §6.3, Option B): dispatcher (lease owner) may delegate
         # lifecycle authorship to the role agent spawned in the task Job.
         self._ensure_column("leases", "delegated_agent_id", "delegated_agent_id TEXT")
+        # wf-nr: workflow_node_runs was added after the initial schema.
+        # Existing databases that were created before this migration need the
+        # table created (idempotent via IF NOT EXISTS). The UNIQUE constraint
+        # and FK are part of the CREATE TABLE so they arrive together.
+        self._conn.executescript(
+            """
+            CREATE TABLE IF NOT EXISTS workflow_node_runs (
+                id TEXT PRIMARY KEY,
+                run_id TEXT NOT NULL REFERENCES workflow_runs(id) ON DELETE CASCADE,
+                node_key TEXT NOT NULL,
+                status TEXT NOT NULL DEFAULT 'pending',
+                task_id TEXT REFERENCES tasks(id) ON DELETE SET NULL,
+                attempt INTEGER NOT NULL DEFAULT 1,
+                activation_decision TEXT,
+                created_at TEXT NOT NULL,
+                updated_at TEXT NOT NULL,
+                UNIQUE(run_id, node_key)
+            );
+            CREATE INDEX IF NOT EXISTS idx_workflow_node_runs_run
+                ON workflow_node_runs (run_id, node_key);
+            CREATE INDEX IF NOT EXISTS idx_workflow_node_runs_task
+                ON workflow_node_runs (task_id);
+            """
+        )
 
     def _ensure_column(self, table: str, column: str, definition: str) -> None:
         columns = {row["name"] for row in self._conn.execute("PRAGMA table_info(%s)" % table)}
