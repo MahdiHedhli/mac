@@ -198,6 +198,15 @@ class MemoryService:
         **Dry-run by default** — it reports what *would* be forgotten and
         deletes nothing. Pass ``dry_run=False`` to actually prune (bounded by
         ``limit``). Curated knowledge is always preserved.
+
+        Policy gate (ADR 0009 — RET-03):
+            The ``ttl_days=90`` default is prototype behaviour only, not an
+            accepted retention policy.  ``dry_run=True`` is intentional: this
+            method must not delete records by default until
+            docs/adr/0009-data-retention-lifecycle-and-compliance-policy.md
+            reaches Accepted status and open decision RET-03 is resolved.
+            Any caller that sets ``dry_run=False`` must record a deletion audit
+            entry (mac.data_deletion_audit.v1, RET-10) before the call.
         """
         from datetime import datetime, timezone, timedelta
 

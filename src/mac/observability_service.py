@@ -242,7 +242,18 @@ class ObservabilityService:
     ) -> int:
         """Delete observability rows older than ``older_than`` (ISO timestamp)
         or keep only the most recent ``keep_last`` rows. Returns the number of
-        rows removed."""
+        rows removed.
+
+        Policy gate (ADR 0009 — RET-01, RET-02):
+            This operation is destructive and irreversible without an archive.
+            It must only be invoked by an explicit operator command
+            (``mac observability prune``); no automated scheduler may call it
+            until docs/adr/0009-data-retention-lifecycle-and-compliance-policy.md
+            reaches Accepted status and the open decisions RET-01 and RET-02 are
+            resolved.  Callers must record a deletion audit entry in the
+            command-audit table (mac.data_deletion_audit.v1, RET-10) before this
+            method is wired to any scheduled job.
+        """
         if older_than is None and keep_last is None:
             raise ValidationError("prune_observability requires older_than or keep_last")
         with self.store.transaction() as conn:

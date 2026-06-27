@@ -369,3 +369,17 @@ explicit login server, enrollment-key source, DNS assumption, and health check.
 - [Integration Authority Contract](docs/integration-authority-contract.md)
 - [Soul Preservation Runbook](docs/soul-preservation-runbook.md)
 - [Scaling Plan](docs/scaling-plan.md)
+
+## Architecture Decision Records (ADRs)
+
+| # | Title | Status |
+|---|---|---|
+| 0001 | [Unify Hermes runtime into mac](docs/adr/0001-unify-hermes-runtime-into-mac.md) | Accepted |
+| 0002 | [Memory store at scale](docs/adr/0002-memory-store-at-scale.md) | Proposed |
+| 0003 | [TokenHub core into mac](docs/adr/0003-tokenhub-core-into-mac.md) | Proposed |
+| 0004 | [Task ledger vs Hermes Kanban](docs/adr/0004-task-ledger-vs-hermes-kanban.md) | Proposed |
+| 0005 | [Elastic executor tier vs static fleet](docs/adr/0005-elastic-executor-tier-vs-static-fleet.md) | Proposed |
+| 0006 | [ACP support](docs/adr/0006-acp-support.md) | Proposed |
+| 0007 | [Hermes boundary: mood, nap, soul, memory](docs/adr/0007-hermes-boundary-mood-nap-soul-memory.md) | Proposed |
+| 0008 | [OpenShell Docker engine runtime](docs/adr/0008-openshell-docker-engine-runtime.md) | Proposed |
+| 0009 | [Data retention, lifecycle ownership, and compliance policy](docs/adr/0009-data-retention-lifecycle-and-compliance-policy.md) | **Proposed — destructive pruning disabled until Accepted** |
