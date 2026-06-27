@@ -100,6 +100,15 @@ class VerificationManifest:
         if not isinstance(raw, dict):
             raise ValidationError("verification manifest must be an object")
         data = ensure_json_object(raw)
+        # Normalize verification.tests: a singular test-result object (dict)
+        # is canonicalized to a one-element list so downstream isinstance(…,
+        # list) checks don't silently treat it as "no tests recorded".
+        # _normalize_tests is defined later in this module; the forward
+        # reference is fine because parse() is only called at runtime.
+        tests_raw = data.get("tests")
+        if isinstance(tests_raw, dict):
+            data = dict(data)
+            data["tests"] = [tests_raw]
         return cls(
             raw=data,
             schema=str(data.get("schema") or "").strip(),
@@ -405,6 +414,28 @@ def validate_evidence_type(
 
 def _manifest_list(value: Any) -> List[Any]:
     return value if isinstance(value, list) else []
+
+
+def _normalize_tests(value: Any) -> Any:
+    """Canonicalize verification.tests to a list.
+
+    Workers commonly write a singular test-result object (a dict) when
+    only one test suite ran. The validator and hub check ``isinstance(…,
+    list)`` to decide whether tests were recorded, so a bare object was
+    silently treated as "no tests" and rejected for tasks that require
+    tests.  Wrapping a lone dict in a list is the canonical fix:
+
+    * ``{"command": "pytest", "returncode": 0}``  →  ``[{"command": …}]``
+    * ``[{"command": "pytest", "returncode": 0}]``  →  unchanged
+    * ``None`` / missing                           →  unchanged (None)
+
+    This mirrors ``_verification_item_candidates`` in ``services.py``,
+    which already handles the single-object case for the check-count path
+    but cannot fix the upstream ``isinstance`` gate.
+    """
+    if isinstance(value, dict):
+        return [value]
+    return value
 
 
 # mem-11 / autonomy-loop fix: the executor's fallback evidence writer turns the

@@ -7579,3 +7579,193 @@ def test_force_complete_overrides_review_gate_for_stranded_task(cp):
     assert hist[-1].event_type == "task.force_completed"
     assert hist[-1].detail.get("reason") == "merged via PR #181"
     assert hist[-1].detail.get("from_state") == TaskState.FAILED.value
+
+
+# ---------------------------------------------------------------------------
+# Live validation: canonical test evidence handling (behavior_validation for
+# task_40069cc8 — normalization of verification.tests)
+#
+# Three tasks were blocked because workers wrote ``tests: {…}`` (a singular
+# test-result object) instead of ``tests: [{…}]`` (a list).  The hub's
+# validate_evidence_type gate called isinstance(…, list) and rejected the
+# evidence as "null/missing" even though the test passed and the count gate
+# (_verification_item_candidates) accepted the same dict.
+#
+# These tests run through the exact add_evidence → submit_for_review path
+# to prove:
+#   1. A singular test-result object is accepted (positive proof).
+#   2. Missing / null tests are rejected (negative proof).
+# ---------------------------------------------------------------------------
+
+
+def _make_repo_task_with_required_tests(cp, worker):
+    """Create a repository task whose contract explicitly requires tests."""
+    task = cp.create_task(
+        "Live-validate test normalization",
+        required_capabilities=["python"],
+        metadata={
+            "origin": {
+                "type": "direct_task",
+                "repository_contract": {
+                    "schema": "mac.repository_contract.v1",
+                    "project": "mac",
+                    "platforms": ["linux"],
+                    "toolchain": {"required_commands": ["python3"]},
+                    "bootstrap": {
+                        "command": "python3 scripts/bootstrap-project.py",
+                        "creates": [".venv/bin/python"],
+                    },
+                    "test": {"command": "scripts/run-contract-tests.sh"},
+                    "evidence": {"required": ["tests"]},
+                },
+            },
+            "execution_contract": {
+                "schema": "mac.task_execution_contract.v1",
+                "type": "repository",
+                "quality": "strong",
+                "evidence_type": "repo_change",
+                "repository_contract": {
+                    "schema": "mac.repository_contract.v1",
+                    "project": "mac",
+                    "platforms": ["linux"],
+                    "toolchain": {"required_commands": ["python3"]},
+                    "bootstrap": {
+                        "command": "python3 scripts/bootstrap-project.py",
+                        "creates": [".venv/bin/python"],
+                    },
+                    "test": {"command": "scripts/run-contract-tests.sh"},
+                    "evidence": {"required": ["tests"]},
+                },
+            },
+        },
+    )
+    cp.claim_task(task.id, worker.id)
+    cp.start_task(task.id, worker.id)
+    return task
+
+
+def _make_singular_test_manifest(cp, worker_id, files_changed=None):
+    """Build a repo_change manifest where tests is a single object (dict),
+    not a list — the shape that was previously rejected."""
+    files = files_changed or ["src/mac/evidence_validators.py"]
+    relevant_files = codegraph_relevant_files(files)
+    manifest = {
+        "schema": "mac.worker_evidence.v1",
+        "status": "complete",
+        "evidence_type": "repo_change",
+        "repo": {
+            "head_sha": "abcdef1234567890abcdef1234567890abcdef12",
+            "pushed": True,
+            "remote_ref": "refs/heads/task/live-validate",
+            "dirty": False,
+            "files_changed": files,
+        },
+        # Singular object — NOT a list. This is the shape that caused the bug.
+        "tests": {"command": "scripts/run-contract-tests.sh", "returncode": 0},
+    }
+    if relevant_files:
+        manifest["codegraph"] = {
+            "schema": CODEGRAPH_AUDIT_SCHEMA,
+            "status": "pass",
+            "reason": "live_validation_fixture",
+            "relevant_files": relevant_files,
+            "commands": [
+                {"argv": ["codegraph", "sync"], "returncode": 0},
+                {"argv": ["codegraph", "affected"], "returncode": 0},
+            ],
+        }
+    return _sign(cp, worker_id, manifest)
+
+
+def test_live_positive_singular_test_object_accepted_through_submit_for_review(cp):
+    """Live positive proof: a singular test-result object (tests:{…}) is
+    normalized to a list and accepted through the full hub review path.
+
+    This is the canonical validation for the task_40069cc8 source fix.
+    Previously, three tasks were blocked because the validator saw
+    tests:{…} and treated it as "no tests" (isinstance check failed on
+    a dict).  After the fix, VerificationManifest.parse() wraps the dict
+    in a list so the isinstance gate passes.
+    """
+    worker = register_agent(cp, "worker", ["python"])
+    task = _make_repo_task_with_required_tests(cp, worker)
+
+    signed_manifest = _make_singular_test_manifest(cp, worker.id)
+
+    # Positive proof: add_evidence + submit_for_review must NOT raise.
+    evidence = cp.add_evidence(
+        task.id,
+        "test",
+        "file://live-validate/singular-test-object",
+        "Run-contract-tests passed (singular test-object form)",
+        worker.id,
+        metadata={"returncode": 0, "verification": signed_manifest},
+    )
+    assert evidence.task_id == task.id, "evidence was not stored"
+
+    # submit_for_review raises ValidationError if the evidence is invalid;
+    # it must succeed here.
+    reviewed = cp.submit_for_review(task.id, worker.id)
+    assert reviewed.state == TaskState.NEEDS_REVIEW.value, (
+        "task should enter NEEDS_REVIEW when singular test object evidence is accepted; "
+        "previously it raised: 'verification.tests is null/missing — run the repository "
+        "test command and record results'"
+    )
+
+
+def test_live_negative_missing_tests_rejected_when_contract_demands(cp):
+    """Live negative proof: evidence with missing / null tests is still
+    rejected when the task's repository_contract requires tests.
+
+    This ensures the normalization fix does not weaken the guard — a task
+    that omits tests entirely cannot proceed to review.
+    """
+    worker = register_agent(cp, "worker", ["python"])
+    task = _make_repo_task_with_required_tests(cp, worker)
+
+    files = ["src/mac/evidence_validators.py"]
+    relevant_files = codegraph_relevant_files(files)
+    missing_tests_manifest = {
+        "schema": "mac.worker_evidence.v1",
+        "status": "complete",
+        "evidence_type": "repo_change",
+        "repo": {
+            "head_sha": "abcdef1234567890abcdef1234567890abcdef12",
+            "pushed": True,
+            "remote_ref": "refs/heads/task/live-validate-neg",
+            "dirty": False,
+            "files_changed": files,
+        },
+        # No 'tests' key at all — should be rejected.
+        "checks": [{"name": "sanity", "returncode": 0}],
+    }
+    if relevant_files:
+        missing_tests_manifest["codegraph"] = {
+            "schema": CODEGRAPH_AUDIT_SCHEMA,
+            "status": "pass",
+            "reason": "live_validation_negative_fixture",
+            "relevant_files": relevant_files,
+            "commands": [
+                {"argv": ["codegraph", "sync"], "returncode": 0},
+                {"argv": ["codegraph", "affected"], "returncode": 0},
+            ],
+        }
+    signed_manifest = _sign(cp, worker.id, missing_tests_manifest)
+
+    cp.add_evidence(
+        task.id,
+        "test",
+        "file://live-validate/missing-tests",
+        "Negative fixture: tests key absent",
+        worker.id,
+        metadata={"returncode": 0, "verification": signed_manifest},
+    )
+
+    # Negative proof: submit_for_review must raise because tests are missing.
+    with pytest.raises(ValidationError) as exc_info:
+        cp.submit_for_review(task.id, worker.id)
+
+    err = str(exc_info.value)
+    assert "tests is null/missing" in err or "no verifiable evidence" in err, (
+        "expected rejection for missing tests, got: %s" % err
+    )

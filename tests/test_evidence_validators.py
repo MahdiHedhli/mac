@@ -203,6 +203,58 @@ def test_repo_change_requires_tests_only_when_contract_demands():
     ) == []
 
 
+def test_singular_test_object_is_normalized_to_list():
+    """Regression: a singular test-result dict (not a list) must be accepted.
+
+    Three tasks were rejected (task_d9b043263f, task_35e1283e57, task_8c07968210)
+    because workers wrote ``tests: {…}`` instead of ``tests: [{…}]``.  The
+    validator's ``isinstance(…, list)`` gate silently treated the dict as
+    "no tests recorded" and rejected the evidence even when the test passed.
+
+    After the fix, VerificationManifest.parse() normalizes a bare dict to a
+    one-element list before any isinstance check, so both forms are accepted.
+    """
+    # Singular dict form — the bug case.
+    singular = _repo_manifest(
+        tests={"command": "scripts/run-contract-tests.sh", "returncode": 0}
+    )
+    # Must be accepted without require_tests (control: passes as before).
+    assert validate_evidence_type(
+        "repo_change", singular, passed_check_count=_passed_check_count
+    ) == []
+    # Must also be accepted when require_tests=True (this was the failing path).
+    assert validate_evidence_type(
+        "repo_change", singular, passed_check_count=_passed_check_count, require_tests=True
+    ) == [], (
+        "tests: {…} (singular object) must be normalized to a list and accepted "
+        "when require_tests=True; previously rejected as 'null/missing'"
+    )
+
+
+def test_missing_tests_still_rejected_when_contract_demands():
+    """Negative proof: missing tests remain rejected when the contract requires them.
+
+    This ensures the normalization fix does not regress the guard that
+    prevents tasks from shipping without any test evidence at all.
+    """
+    no_tests = _repo_manifest()  # no 'tests' key at all
+    no_tests.pop("tests", None)
+    problems = validate_evidence_type(
+        "repo_change", no_tests, passed_check_count=_passed_check_count, require_tests=True
+    )
+    assert any("tests is null/missing" in p for p in problems), (
+        "missing tests must still be rejected when require_tests=True"
+    )
+
+    null_tests = _repo_manifest(tests=None)
+    problems2 = validate_evidence_type(
+        "repo_change", null_tests, passed_check_count=_passed_check_count, require_tests=True
+    )
+    assert any("tests is null/missing" in p for p in problems2), (
+        "tests=null must still be rejected when require_tests=True"
+    )
+
+
 def test_repo_change_validator_reuses_repo_anchor_and_check_gates():
     manifest = _repo_manifest()
     manifest["repo"]["dirty"] = True
