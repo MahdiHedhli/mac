@@ -26,6 +26,9 @@ Design constraints:
   deduplicated across rows so deletion needs refcounting the ledger does not
   carry. Operators reclaim space with an age-based sweep of the blob root
   (files are never rewritten, so mtime is trustworthy).
+
+Stored blob files are written with permissions chmod 0600 (owner read/write
+only) to prevent other OS users from reading evidence artifacts directly.
 """
 from __future__ import annotations
 
