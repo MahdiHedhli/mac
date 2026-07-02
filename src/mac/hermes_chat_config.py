@@ -117,6 +117,8 @@ def sync_config_yaml(hermes_home: Path, base_url: str, api_key: str) -> bool:
             "    name: custom",
             "    transport: chat_completions",
             "    api_key: %s" % api_key,
+            "    request_timeout_seconds: 600",
+            "    stale_timeout_seconds: 120",
         ]
 
     # 1) drop any existing top-level `  custom:` provider block (idempotent).

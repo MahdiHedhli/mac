@@ -107,6 +107,32 @@ def test_sync_migrates_tokenhub_runtime_config_to_router(tmp_path):
     assert cfg2.count("api_key: %s" % TOKEN) == 1
 
 
+def test_sync_stamps_stream_timeout_into_custom_provider(tmp_path):
+    # fleet-slowness fix: request_timeout_seconds and stale_timeout_seconds must
+    # be written into the providers.custom block so all hosts converge on the
+    # same stream-timeout config that GKE pods received via hand-patch.
+    import yaml
+
+    mac = _mac_env(tmp_path)
+    home = _stale_hermes_home(tmp_path)
+    sync(home, mac)
+
+    cfg = yaml.safe_load((home / "config.yaml").read_text(encoding="utf-8"))
+    custom = cfg["providers"]["custom"]
+    assert custom["request_timeout_seconds"] == 600
+    assert custom["stale_timeout_seconds"] == 120
+
+    # idempotent: re-running preserves the values (no duplication)
+    sync(home, mac)
+    cfg2 = yaml.safe_load((home / "config.yaml").read_text(encoding="utf-8"))
+    assert cfg2["providers"]["custom"]["request_timeout_seconds"] == 600
+    assert cfg2["providers"]["custom"]["stale_timeout_seconds"] == 120
+    # raw text should have exactly one occurrence of each key
+    raw = (home / "config.yaml").read_text(encoding="utf-8")
+    assert raw.count("request_timeout_seconds: 600") == 1
+    assert raw.count("stale_timeout_seconds: 120") == 1
+
+
 def test_sync_creates_chat_config_on_stub_config(tmp_path):
     # Regression: a freshly-initialized node's config.yaml is a stub with no
     # `model:`/`providers:` scaffold. The patch-only version no-op'd, leaving the
