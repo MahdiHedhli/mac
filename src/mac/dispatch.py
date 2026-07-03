@@ -293,8 +293,16 @@ class RemoteDispatch:
         self,
         state: Optional[str] = None,
         tenant_id: Optional[str] = None,
+        *,
+        view: Optional[str] = "summary",
     ) -> List[_Dictish]:
-        return _wrap_list(self._get("/tasks", state=state, tenant_id=tenant_id))
+        # Default view=summary so `mac task list` downloads only list-view
+        # fields (id, title, project, priority, state, owner_agent_id,
+        # created_at, updated_at) instead of full task bodies with metadata
+        # and description blobs.  Pass view=None to get full task bodies.
+        return _wrap_list(
+            self._get("/tasks", state=state, tenant_id=tenant_id, view=view)
+        )
 
     def ready_tasks(
         self,
