@@ -3579,7 +3579,14 @@ class ControlPlane:
         tenant_id: Optional[str] = None,
         *,
         limit: Optional[int] = None,
+        view: Optional[str] = None,
     ) -> List[Task]:
+        # view is a server-side projection hint honoured by the HTTP API
+        # (GET /tasks?view=summary). In direct/local mode the full Task objects
+        # are returned regardless; callers that need the slim shape must project
+        # the dicts themselves. The parameter is accepted here so ControlPlane
+        # and HubClient share the same call signature.
+        _ = view  # consumed by HTTP layer only
         # mac-5ayd: dispatch_once / claim_next used to pull EVERY open
         # task into Python and sort in memory on every tick. Pass an
         # explicit ``limit`` from those hot paths so the working set

@@ -3918,12 +3918,32 @@ def create_app(
         actor = data.pop("actor", "human")
         return cp.onboard_repository(actor=actor, **data).to_dict()
 
+    # Summary projection fields — the minimal set needed for list views.
+    # Omits metadata, description, and other blobs that bloat the payload.
+    _TASK_SUMMARY_FIELDS = frozenset(
+        [
+            "id",
+            "title",
+            "project",
+            "priority",
+            "state",
+            "owner_agent_id",
+            "created_at",
+            "updated_at",
+            "last_updated_at",
+        ]
+    )
+
     @app.get("/tasks")
     def list_tasks(
         state: Optional[str] = Query(default=None),
         tenant_id: Optional[str] = Query(default=None),
+        view: Optional[str] = Query(default=None),
     ) -> List[Dict[str, Any]]:
-        return [task.to_dict() for task in cp.list_tasks(state, tenant_id)]
+        tasks = [task.to_dict() for task in cp.list_tasks(state, tenant_id)]
+        if view == "summary":
+            tasks = [{k: v for k, v in t.items() if k in _TASK_SUMMARY_FIELDS} for t in tasks]
+        return tasks
 
     # parity-ready-http-01: serve ready/search/stats so the CLI works in hub
     # mode (not just --db). Registered before /tasks/{task_id} so these static
