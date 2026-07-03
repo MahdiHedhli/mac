@@ -479,9 +479,33 @@ class Task:
     updated_at: str
 
     def to_dict(self) -> JsonDict:
-        data = asdict(self)
-        data["last_updated_at"] = self.updated_at
-        return data
+        # Avoid dataclasses.asdict() which deep-copies every nested dict/list
+        # via recursive _asdict_inner — for tasks with rich metadata (execution
+        # contracts, runtime info) this is 20-30x slower than a direct
+        # field-by-field copy. metadata/required_capabilities/dependencies are
+        # already plain JSON-safe objects from json_loads() so sharing the
+        # reference is safe (callers must not mutate the returned dict in place).
+        return {
+            "id": self.id,
+            "title": self.title,
+            "description": self.description,
+            "project": self.project,
+            "priority": self.priority,
+            "state": self.state,
+            "required_capabilities": self.required_capabilities,
+            "dependencies": self.dependencies,
+            "metadata": self.metadata,
+            "owner_agent_id": self.owner_agent_id,
+            "lease_id": self.lease_id,
+            "leased_until": self.leased_until,
+            "attempt_count": self.attempt_count,
+            "max_attempts": self.max_attempts,
+            "started_at": self.started_at,
+            "completed_at": self.completed_at,
+            "created_at": self.created_at,
+            "updated_at": self.updated_at,
+            "last_updated_at": self.updated_at,
+        }
 
 
 @dataclass
