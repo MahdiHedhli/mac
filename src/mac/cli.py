@@ -1133,9 +1133,9 @@ def cmd_task_create(args: argparse.Namespace) -> None:
 def cmd_task_list(args: argparse.Namespace) -> None:
     cp = _plane(args)
     project = _effective_read_project(args)
-    tasks = [task.to_dict() for task in cp.list_tasks(args.state)]
-    if project is not None:
-        tasks = [t for t in tasks if t.get("project") == project]
+    # mac-perf: pass project as a SQL-level filter so hub mode does not
+    # transfer all task rows over the SSH tunnel before Python-side pruning.
+    tasks = [task.to_dict() for task in cp.list_tasks(args.state, project=project)]
     _print(tasks)
 
 
