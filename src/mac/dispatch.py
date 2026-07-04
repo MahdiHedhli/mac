@@ -293,8 +293,18 @@ class RemoteDispatch:
         self,
         state: Optional[str] = None,
         tenant_id: Optional[str] = None,
+        *,
+        full: bool = False,
     ) -> List[_Dictish]:
-        return _wrap_list(self._get("/tasks", state=state, tenant_id=tenant_id))
+        """List tasks from the hub.
+
+        By default returns compact summaries (``full=False``) to keep
+        the wire payload small — useful for CLI listings over SSH tunnels
+        where bandwidth is limited.  Pass ``full=True`` to retrieve full
+        objects including ``description`` and ``metadata``.
+        """
+        return _wrap_list(self._get("/tasks", state=state, tenant_id=tenant_id, full=full or None))
+
 
     def ready_tasks(
         self,

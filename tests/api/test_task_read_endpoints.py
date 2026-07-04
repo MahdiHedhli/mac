@@ -78,3 +78,55 @@ def test_stats_endpoint_counts_by_state_and_filters_project():
     assert allstats.get("open") == 3
     scoped = client.get("/tasks/stats", params={"project": "alpha"}).json()
     assert scoped == {"open": 2}
+
+
+# -- GET /tasks compact vs full -----------------------------------------------
+
+def test_list_tasks_default_returns_compact_summary():
+    """Default GET /tasks omits description and metadata to keep payload small."""
+    client = _client()
+    _make(client, "task one", project="proj", description="some long description text")
+    items = client.get("/tasks").json()
+    assert len(items) >= 1
+    item = next(t for t in items if t["title"] == "task one")
+    # Compact summary must have core fields.
+    assert item["id"]
+    assert item["title"] == "task one"
+    assert item["project"] == "proj"
+    assert "state" in item
+    assert "created_at" in item
+    assert "updated_at" in item
+    assert "last_updated_at" in item
+    # Heavy fields must be absent in default (compact) response.
+    assert "description" not in item
+    assert "metadata" not in item
+
+
+def test_list_tasks_full_true_returns_description_and_metadata():
+    """GET /tasks?full=true returns the complete task object."""
+    client = _client()
+    _make(client, "full task", project="proj", description="full description here")
+    items = client.get("/tasks", params={"full": "true"}).json()
+    item = next(t for t in items if t["title"] == "full task")
+    assert "description" in item
+    assert item["description"] == "full description here"
+    assert "metadata" in item
+
+
+def test_list_tasks_compact_summary_contains_required_scheduling_fields():
+    """Compact summary must include all fields needed for dispatch/scheduling."""
+    client = _client()
+    _make(client, "dispatch task", project="dp")
+    items = client.get("/tasks").json()
+    item = next(t for t in items if t["title"] == "dispatch task")
+    required = {
+        "id", "title", "project", "priority", "state",
+        "required_capabilities", "dependencies",
+        "owner_agent_id", "lease_id", "leased_until",
+        "attempt_count", "max_attempts",
+        "started_at", "completed_at",
+        "created_at", "updated_at", "last_updated_at",
+    }
+    missing = required - set(item.keys())
+    assert not missing, "compact summary missing fields: %s" % missing
+

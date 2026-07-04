@@ -110,7 +110,7 @@ def test_soul_survives_hermes_process_loss():
     assert {b["id"] for b in post["platform_bindings"]} == pre_binding_ids
 
     # Pre-restart task is still attached to the same instance.
-    pre_tasks = client.get("/tasks", params={"tenant_id": pre_tenant_id}).json()
+    pre_tasks = client.get("/tasks", params={"tenant_id": pre_tenant_id, "full": "true"}).json()
     assert any(
         task["metadata"]["origin"]["hermes_instance_id"] == pre_instance_id
         for task in pre_tasks
