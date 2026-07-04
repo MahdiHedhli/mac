@@ -203,9 +203,11 @@ class LocalDispatch:
         state: Optional[str] = None,
         tenant_id: Optional[str] = None,
         *,
+        project: Optional[str] = None,
+        limit: Optional[int] = None,
         view: Optional[str] = None,  # accepted for interface parity; projection is server-side only
     ) -> Any:
-        return self._plane.list_tasks(state, tenant_id)
+        return self._plane.list_tasks(state, tenant_id, project=project, limit=limit)
 
 
 # ---------------------------------------------------------------------------
@@ -303,9 +305,11 @@ class RemoteDispatch:
         state: Optional[str] = None,
         tenant_id: Optional[str] = None,
         *,
+        project: Optional[str] = None,
+        limit: Optional[int] = None,
         view: Optional[str] = None,
     ) -> List[_Dictish]:
-        return _wrap_list(self._get("/tasks", state=state, tenant_id=tenant_id, view=view))
+        return _wrap_list(self._get("/tasks", state=state, tenant_id=tenant_id, project=project, limit=limit, view=view))
 
     def ready_tasks(
         self,

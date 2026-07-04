@@ -252,9 +252,17 @@ class HermesMacAdapter:
         *,
         state: Optional[str] = None,
         tenant_id: Optional[str] = None,
+        project: Optional[str] = None,
+        limit: Optional[int] = None,
         view: Optional[str] = None,
     ) -> Any:
-        query = _query(((("state", state), ("tenant_id", tenant_id), ("view", view))))
+        query = _query(((
+            ("state", state),
+            ("tenant_id", tenant_id),
+            ("project", project),
+            ("limit", limit),
+            ("view", view),
+        )))
         return self.client.get("/tasks%s" % (("?%s" % query) if query else ""))
 
     def task_detail(self, task_id: str) -> JsonDict:
