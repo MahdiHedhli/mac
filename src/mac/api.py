@@ -3950,8 +3950,21 @@ def create_app(
     def list_tasks(
         state: Optional[str] = Query(default=None),
         tenant_id: Optional[str] = Query(default=None),
+        full: bool = Query(
+            default=False,
+            description=(
+                "When false (default) each task is returned as a compact "
+                "record without description or metadata, keeping the response "
+                "small for large task lists.  Pass full=true to get the "
+                "complete task payload (equivalent to the pre-optimisation "
+                "behaviour)."
+            ),
+        ),
     ) -> List[Dict[str, Any]]:
-        return [task.to_dict() for task in cp.list_tasks(state, tenant_id)]
+        tasks = cp.list_tasks(state, tenant_id)
+        if full:
+            return [task.to_dict() for task in tasks]
+        return [task.to_compact_dict() for task in tasks]
 
     # parity-ready-http-01: serve ready/search/stats so the CLI works in hub
     # mode (not just --db). Registered before /tasks/{task_id} so these static

@@ -293,8 +293,13 @@ class RemoteDispatch:
         self,
         state: Optional[str] = None,
         tenant_id: Optional[str] = None,
+        *,
+        full: bool = False,
     ) -> List[_Dictish]:
-        return _wrap_list(self._get("/tasks", state=state, tenant_id=tenant_id))
+        # Default full=False: the hub returns compact records (no description
+        # or metadata) which is orders of magnitude smaller for large task
+        # lists.  Pass full=True when you need those fields.
+        return _wrap_list(self._get("/tasks", state=state, tenant_id=tenant_id, full=full or None))
 
     def ready_tasks(
         self,

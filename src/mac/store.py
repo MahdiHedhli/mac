@@ -127,6 +127,10 @@ class SQLiteStore:
             self._conn.execute("PRAGMA journal_mode = WAL")
             self._conn.execute("PRAGMA synchronous = NORMAL")
         self._conn.execute("PRAGMA busy_timeout = 5000")
+        # Keep sorting/grouping buffers in memory so ORDER BY on large task
+        # result sets never requires a temp file (avoids "unable to open database
+        # file" in sandboxes where TMPDIR is unset, and speeds up list_tasks).
+        self._conn.execute("PRAGMA temp_store = MEMORY")
         self._initialize()
 
     def close(self) -> None:

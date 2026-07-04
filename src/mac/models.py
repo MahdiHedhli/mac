@@ -483,6 +483,34 @@ class Task:
         data["last_updated_at"] = self.updated_at
         return data
 
+    def to_compact_dict(self) -> JsonDict:
+        """Compact representation for list endpoints.
+
+        Omits ``description`` and ``metadata`` (which can be 10s of KB each)
+        so that ``GET /tasks`` responses stay small.  Consumers that need the
+        full payload should hit ``GET /tasks/{task_id}`` or pass
+        ``?full=true`` to the list endpoint.
+        """
+        return {
+            "id": self.id,
+            "title": self.title,
+            "project": self.project,
+            "priority": self.priority,
+            "state": self.state,
+            "required_capabilities": self.required_capabilities,
+            "dependencies": self.dependencies,
+            "owner_agent_id": self.owner_agent_id,
+            "lease_id": self.lease_id,
+            "leased_until": self.leased_until,
+            "attempt_count": self.attempt_count,
+            "max_attempts": self.max_attempts,
+            "started_at": self.started_at,
+            "completed_at": self.completed_at,
+            "created_at": self.created_at,
+            "updated_at": self.updated_at,
+            "last_updated_at": self.updated_at,
+        }
+
 
 @dataclass
 class HistoryEvent:
