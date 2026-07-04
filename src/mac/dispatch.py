@@ -294,7 +294,11 @@ class RemoteDispatch:
         state: Optional[str] = None,
         tenant_id: Optional[str] = None,
     ) -> List[_Dictish]:
-        return _wrap_list(self._get("/tasks", state=state, tenant_id=tenant_id))
+        # task-list-summary-projection: request list-view fields only so the
+        # CLI does not download full task bodies (metadata, description, etc.).
+        return _wrap_list(
+            self._get("/tasks", state=state, tenant_id=tenant_id, view="summary")
+        )
 
     def ready_tasks(
         self,
