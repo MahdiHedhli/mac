@@ -92,6 +92,12 @@ from mac.openshell_runtime import (
     openshell_required_for_local_agent as _openshell_required_for_local_agent,
     truthy as _truthy,
 )
+from mac.review_phase_budget import (
+    ReviewPhaseBudget,
+    ReviewPhaseTracker,
+    budget_from_task_metadata,
+    classify_review_phase_failure,
+)
 
 # ---------------------------------------------------------------------------
 # Small utilities (ported verbatim from the deploy heredoc)
@@ -1516,7 +1522,21 @@ def build_task_prompt(task: Dict[str, Any], task_file: Path, lessons: Optional[L
     return "\n\n".join(parts)
 
 
-def build_review_prompt(task: Dict[str, Any], task_workspace: Path, review_context: Dict[str, Any]) -> str:
+def build_review_prompt(
+    task: Dict[str, Any],
+    task_workspace: Path,
+    review_context: Dict[str, Any],
+    *,
+    phase_budget: Optional["ReviewPhaseBudget"] = None,
+) -> str:
+    """Build the system prompt for a MAC fleet reviewer agent.
+
+    When *phase_budget* is supplied, a finalization-reserve notice is injected
+    so the reviewer knows it must write ``mac-evidence.json`` before the
+    exploration window closes.  The budget itself is tracked externally by
+    the caller via :class:`ReviewPhaseTracker`; this function only surfaces
+    the human-readable instruction.
+    """
     parts = [
             "You are running as a MAC fleet reviewer. Review the executor's work independently.",
             "Use the workspace files as the source of truth. Preserve secrets and do not print bearer tokens.",
@@ -1536,6 +1556,29 @@ def build_review_prompt(task: Dict[str, Any], task_workspace: Path, review_conte
             "sentences, no code or diff), wrapped EXACTLY in these two marker lines:\n"
             "%s\n<your recap here>\n%s" % (MAC_TASK_SUMMARY_BEGIN, MAC_TASK_SUMMARY_END),
         ]
+    if phase_budget is not None:
+        reserve_note_parts: List[str] = []
+        if phase_budget.total_iterations is not None:
+            reserve_note_parts.append(
+                "iteration budget=%d, reserve=%d"
+                % (phase_budget.total_iterations, phase_budget.finalization_reserve_iterations)
+            )
+        if phase_budget.total_seconds is not None:
+            reserve_note_parts.append(
+                "time budget=%.0fs, reserve=%.0fs"
+                % (phase_budget.total_seconds, phase_budget.finalization_reserve_seconds)
+            )
+        if reserve_note_parts:
+            parts.insert(
+                -1,
+                "IMPORTANT: This review phase has a bounded budget (%s). "
+                "Reserve your finalization capacity: when your exploration is "
+                "nearly exhausted you MUST write mac-evidence.json with a valid "
+                "verdict before stopping. Failure to write the required output "
+                "will be classified as reviewer_protocol_failure, NOT as a code "
+                "rejection, and the executor work will NOT be retried."
+                % "; ".join(reserve_note_parts),
+            )
     assignment = _review_experiment_assignment(task)
     if assignment:
         if assignment.get("blind"):
@@ -1574,11 +1617,19 @@ def _review_experiment_assignment(task: Dict[str, Any]) -> Dict[str, Any]:
 
 
 def build_blind_review_discovery_prompt(
-    task: Dict[str, Any], task_workspace: Path, assignment: Dict[str, Any]
+    task: Dict[str, Any],
+    task_workspace: Path,
+    assignment: Dict[str, Any],
+    *,
+    phase_budget: Optional["ReviewPhaseBudget"] = None,
 ) -> str:
-    """Prompt the pre-evidence pass whose treatment is enforced by the host."""
-    return "\n\n".join(
-        [
+    """Prompt the pre-evidence pass whose treatment is enforced by the host.
+
+    When *phase_budget* is supplied, a finalization-reserve notice is injected
+    so the reviewer knows it must write ``review-independent-findings.json``
+    before the exploration window closes.
+    """
+    parts = [
             "You are running the discovery phase of a blind MAC fleet review.",
             "The host has physically withheld executor-evidence.json for this phase. Do not look for it, infer its claims, or write a final approval/rejection verdict yet.",
             "Read executor-task.json, inspect the prepared review checkout, its diff and relevant call paths, and run focused checks needed to identify defects or missing requirements independently of the executor's explanation.",
@@ -1587,7 +1638,30 @@ def build_blind_review_discovery_prompt(
             "Do not create mac-evidence.json in this discovery phase. The host will restore executor evidence and run a separate adjudication phase after this pass.",
             "Read the original task from %s/executor-task.json." % str(task_workspace),
         ]
-    )
+    if phase_budget is not None:
+        reserve_note_parts: List[str] = []
+        if phase_budget.total_iterations is not None:
+            reserve_note_parts.append(
+                "iteration budget=%d, reserve=%d"
+                % (phase_budget.total_iterations, phase_budget.finalization_reserve_iterations)
+            )
+        if phase_budget.total_seconds is not None:
+            reserve_note_parts.append(
+                "time budget=%.0fs, reserve=%.0fs"
+                % (phase_budget.total_seconds, phase_budget.finalization_reserve_seconds)
+            )
+        if reserve_note_parts:
+            parts.insert(
+                -1,
+                "IMPORTANT: This discovery phase has a bounded budget (%s). "
+                "Reserve your finalization capacity: when your exploration is "
+                "nearly exhausted you MUST write review-independent-findings.json "
+                "with a valid schema before stopping. Failure to write it will be "
+                "classified as reviewer_protocol_failure, NOT as a code rejection, "
+                "and the executor work will NOT be retried."
+                % "; ".join(reserve_note_parts),
+            )
+    return "\n\n".join(parts)
 
 
 def _read_json_object(path: Path, *, max_bytes: int = 1024 * 1024) -> Dict[str, Any]:
@@ -1607,6 +1681,7 @@ def _blind_review_protocol(
     *,
     duration_ms: float,
     evidence_hidden: bool,
+    phase_tracker: Optional["ReviewPhaseTracker"] = None,
 ) -> Dict[str, Any]:
     findings_path = task_workspace / "review-independent-findings.json"
     independent = _read_json_object(findings_path)
@@ -1625,7 +1700,17 @@ def _blind_review_protocol(
         == str(assignment.get("arm") or "").strip()
         and (bool(findings) or bool(no_findings_reason))
     )
-    return {
+    # Record phase outcome in the tracker when one was provided.
+    phase_telemetry: Optional[Dict[str, Any]] = None
+    if phase_tracker is not None:
+        artifact_present = bool(raw)
+        artifact_valid = valid_findings
+        phase_tracker.record_phase_end(
+            artifact_present=artifact_present,
+            artifact_valid=artifact_valid,
+        )
+        phase_telemetry = phase_tracker.telemetry()
+    protocol_record: Dict[str, Any] = {
         "schema": "mac.review_protocol.v1",
         "experiment_id": assignment.get("experiment_id"),
         "arm": assignment.get("arm"),
@@ -1647,6 +1732,12 @@ def _blind_review_protocol(
         ),
         "recorded_at": utcnow(),
     }
+    if phase_telemetry is not None:
+        protocol_record["phase_telemetry"] = phase_telemetry
+        if phase_tracker is not None and phase_tracker.is_exhausted():
+            protocol_record["protocol_exhaustion"] = True
+            protocol_record["protocol_compliant"] = False
+    return protocol_record
 
 
 # ---------------------------------------------------------------------------
