@@ -398,6 +398,61 @@ def test_fastapi_exposes_core_workflow_and_redacts_secrets():
     assert revealed["value"] == "never-return-this"
 
 
+def test_agent_reported_hardware_mirrors_to_machine_on_register_and_heartbeat():
+    client = TestClient(
+        create_app(control_plane=ControlPlane.in_memory(), auth_tokens={})
+    )
+    machine = client.post("/machines", json={"hostname": "host-1"}).json()
+    initial_hardware = {
+        "schema": "mac.hardware.v1",
+        "os": "linux",
+        "arch": "x86_64",
+        "cpu_count": 8,
+        "memory_mb": 32768,
+        "accelerator": "none",
+    }
+
+    agent_response = client.post(
+        "/agents",
+        json={
+            "machine_id": machine["id"],
+            "name": "worker",
+            "resources": {"hardware": initial_hardware},
+        },
+    )
+    assert agent_response.status_code == 200
+    agent = agent_response.json()
+
+    machines = client.get("/machines").json()
+    mirrored = next(item for item in machines if item["id"] == machine["id"])
+    assert mirrored["hardware"] == initial_hardware
+
+    refreshed_hardware = {
+        "schema": "mac.hardware.v1",
+        "os": "linux",
+        "arch": "x86_64",
+        "cpu_count": 16,
+        "memory_mb": 65536,
+        "accelerator": "cuda",
+        "gpu": {
+            "accelerator": "cuda",
+            "name": "NVIDIA Test",
+            "vram_mb": 24576,
+            "count": 1,
+        },
+    }
+    heartbeat_response = client.post(
+        "/agents/%s/heartbeat" % agent["id"],
+        json={"resources": {"hardware": refreshed_hardware}},
+    )
+    assert heartbeat_response.status_code == 200
+    assert heartbeat_response.json()["resources"]["hardware"] == refreshed_hardware
+
+    machines = client.get("/machines").json()
+    mirrored = next(item for item in machines if item["id"] == machine["id"])
+    assert mirrored["hardware"] == refreshed_hardware
+
+
 def test_fastapi_exposes_hermes_identity_boundary(monkeypatch, tmp_path):
     hermes_home = tmp_path / "hermes-home"
     hermes_home.mkdir()

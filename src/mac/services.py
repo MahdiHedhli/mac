@@ -1279,6 +1279,30 @@ class ControlPlane:
         return merged
 
     @staticmethod
+    def _reported_hardware_from_agent_resources(
+        resources: Dict[str, Any],
+    ) -> Optional[Dict[str, Any]]:
+        hardware = resources.get("hardware") if isinstance(resources, dict) else None
+        if not isinstance(hardware, dict):
+            return None
+        return ensure_json_object(hardware)
+
+    def _mirror_agent_hardware_to_machine(
+        self,
+        conn: Any,
+        machine_id: str,
+        resources: Dict[str, Any],
+        now: str,
+    ) -> None:
+        hardware = self._reported_hardware_from_agent_resources(resources)
+        if hardware is None:
+            return
+        conn.execute(
+            "UPDATE machines SET hardware = ?, updated_at = ? WHERE id = ?",
+            (json_dumps(hardware), now, machine_id),
+        )
+
+    @staticmethod
     def _startup_self_test_degrades_health(resources: Dict[str, Any]) -> bool:
         startup = resources.get("startup_self_test")
         if not isinstance(startup, dict):
@@ -7750,6 +7774,7 @@ class ControlPlane:
                     attestation_ciphertext,
                 ),
             )
+            self._mirror_agent_hardware_to_machine(conn, machine_id, resource_value, now)
             self._record_agent_lifecycle_event(
                 conn,
                 aid,
@@ -8165,6 +8190,12 @@ class ControlPlane:
         meaningful_changes = [f for f in changed_fields if f != "resources"]
         with self.store.transaction() as conn:
             conn.execute("UPDATE agents SET %s WHERE id = ?" % ", ".join(updates), tuple(params))
+            self._mirror_agent_hardware_to_machine(
+                conn,
+                agent_before.machine_id,
+                resource_value,
+                now,
+            )
             if meaningful_changes:
                 self._record_agent_lifecycle_event(
                     conn,
