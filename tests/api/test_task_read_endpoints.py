@@ -78,3 +78,56 @@ def test_stats_endpoint_counts_by_state_and_filters_project():
     assert allstats.get("open") == 3
     scoped = client.get("/tasks/stats", params={"project": "alpha"}).json()
     assert scoped == {"open": 2}
+
+
+def test_list_tasks_default_compact_omits_blobs():
+    """GET /tasks default (no ?full=true) returns compact rows without metadata/description."""
+    client = _client()
+    t = _make(client, "my compact task", project="demo",
+               description="this is a long description", metadata={"extra": "data"})
+    tasks = client.get("/tasks").json()
+    assert len(tasks) == 1
+    row = tasks[0]
+    # Core scalar fields present
+    assert row["id"] == t["id"]
+    assert row["title"] == "my compact task"
+    assert row["project"] == "demo"
+    assert row["state"] == "open"
+    assert "last_updated_at" in row
+    # Blobs NOT included in compact list
+    assert "metadata" not in row
+    assert "description" not in row
+    assert "required_capabilities" not in row
+    assert "dependencies" not in row
+
+
+def test_list_tasks_full_includes_blobs():
+    """GET /tasks?full=true returns complete task dicts including metadata/description."""
+    client = _client()
+    t = _make(client, "full task", project="demo",
+               description="long desc", metadata={"key": "val"})
+    tasks = client.get("/tasks", params={"full": "true"}).json()
+    assert len(tasks) == 1
+    row = tasks[0]
+    assert row["id"] == t["id"]
+    # Full mode includes all fields
+    assert "metadata" in row
+    assert "description" in row
+    assert row["description"] == "long desc"
+
+
+def test_list_tasks_compact_state_filter():
+    """GET /tasks?state=open in compact mode still filters by state."""
+    client = _client()
+    a = _make(client, "task a")
+    # transition task a to cancelled (reachable directly from open)
+    client.post(f"/tasks/{a['id']}/transition",
+                json={"actor": "test", "target_state": "cancelled", "reason": "done"})
+    _make(client, "task b")  # stays open
+
+    open_tasks = client.get("/tasks", params={"state": "open"}).json()
+    open_ids = {t["id"] for t in open_tasks}
+    assert a["id"] not in open_ids
+
+    cancelled_tasks = client.get("/tasks", params={"state": "cancelled"}).json()
+    assert any(t["id"] == a["id"] for t in cancelled_tasks)

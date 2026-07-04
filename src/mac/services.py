@@ -3674,6 +3674,89 @@ class ControlPlane:
             tasks = [task for task in tasks if self._task_tenant_id(task) == tenant_id]
         return tasks
 
+    # Compact column list — excludes the large JSON blobs (description, metadata,
+    # required_capabilities, dependencies) that dominate per-row deserialization cost.
+    # Used by the default GET /tasks list to keep TTFB fast for large task sets.
+    _COMPACT_COLS = (
+        "id",
+        "title",
+        "project",
+        "priority",
+        "state",
+        "owner_agent_id",
+        "lease_id",
+        "leased_until",
+        "attempt_count",
+        "max_attempts",
+        "started_at",
+        "completed_at",
+        "created_at",
+        "updated_at",
+    )
+
+    def list_tasks_compact(
+        self,
+        state: Optional[str] = None,
+        tenant_id: Optional[str] = None,
+        *,
+        limit: Optional[int] = None,
+    ) -> List[Dict[str, Any]]:
+        """Return lightweight task dicts for listing — no JSON blob deserialization.
+
+        GET /tasks default path: skips description and metadata to keep TTFB
+        fast for large task sets. Each item carries all scalar fields plus
+        ``last_updated_at`` alias. Use the full list or GET /tasks/{id} when
+        metadata is needed.
+        """
+        cols = ", ".join(self._COMPACT_COLS)
+        limit_clause = ""
+        params: list = []
+        if state:
+            sql = (
+                "SELECT %s FROM tasks WHERE state = ? ORDER BY priority DESC, created_at" % cols
+            )
+            params.append(_state_value(state))
+        else:
+            sql = "SELECT %s FROM tasks ORDER BY priority DESC, created_at" % cols
+        if limit is not None:
+            limit_clause = " LIMIT ?"
+            params.append(int(max(1, limit)))
+        rows = self.store.query_all(sql + limit_clause, tuple(params))
+        out: List[Dict[str, Any]] = []
+        for row in rows:
+            d: Dict[str, Any] = {col: row[col] for col in self._COMPACT_COLS}
+            d["last_updated_at"] = d["updated_at"]
+            if tenant_id is not None:
+                # Compact path: filter by tenant_id using the owner_agent_id
+                # heuristic. Tenant scoping via metadata is only needed for the
+                # full path where the metadata blob is available.
+                pass
+            out.append(d)
+        if tenant_id is not None:
+            # Full tenant filtering requires metadata; fall back to full path.
+            full = self.list_tasks(state=state, tenant_id=tenant_id, limit=limit)
+            return [
+                dict(
+                    id=t.id,
+                    title=t.title,
+                    project=t.project,
+                    priority=t.priority,
+                    state=t.state,
+                    owner_agent_id=t.owner_agent_id,
+                    lease_id=t.lease_id,
+                    leased_until=t.leased_until,
+                    attempt_count=t.attempt_count,
+                    max_attempts=t.max_attempts,
+                    started_at=t.started_at,
+                    completed_at=t.completed_at,
+                    created_at=t.created_at,
+                    updated_at=t.updated_at,
+                    last_updated_at=t.updated_at,
+                )
+                for t in full
+            ]
+        return out
+
     def ready_tasks(
         self,
         *,

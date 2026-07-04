@@ -3950,8 +3950,23 @@ def create_app(
     def list_tasks(
         state: Optional[str] = Query(default=None),
         tenant_id: Optional[str] = Query(default=None),
+        full: bool = Query(
+            default=False,
+            description=(
+                "Return full task records including description and metadata blobs. "
+                "Default (false) returns a compact representation that omits large JSON "
+                "fields (description, metadata, required_capabilities, dependencies) for "
+                "fast list rendering on large task sets. Use GET /tasks/{id} for complete "
+                "detail on any individual task."
+            ),
+        ),
     ) -> List[Dict[str, Any]]:
-        return [task.to_dict() for task in cp.list_tasks(state, tenant_id)]
+        # mac-perf-tasks-list: compact default eliminates per-row json.loads of
+        # metadata blobs that caused ~10s TTFB on 110-task hubs. ?full=true retains
+        # the old behaviour for callers that need description/metadata in the list.
+        if full:
+            return [task.to_dict() for task in cp.list_tasks(state, tenant_id)]
+        return cp.list_tasks_compact(state, tenant_id)
 
     # parity-ready-http-01: serve ready/search/stats so the CLI works in hub
     # mode (not just --db). Registered before /tasks/{task_id} so these static

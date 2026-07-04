@@ -293,8 +293,19 @@ class RemoteDispatch:
         self,
         state: Optional[str] = None,
         tenant_id: Optional[str] = None,
+        *,
+        full: bool = False,
     ) -> List[_Dictish]:
-        return _wrap_list(self._get("/tasks", state=state, tenant_id=tenant_id))
+        # mac-perf-tasks-list: pass full=true only when the caller needs
+        # description/metadata in the list; the hub default omits blobs.
+        params: Dict[str, Any] = {}
+        if state is not None:
+            params["state"] = state
+        if tenant_id is not None:
+            params["tenant_id"] = tenant_id
+        if full:
+            params["full"] = "true"
+        return _wrap_list(self._get("/tasks", **params))
 
     def ready_tasks(
         self,
