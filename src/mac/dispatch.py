@@ -192,6 +192,18 @@ class LocalDispatch:
 
         return guarded
 
+    def list_tasks(
+        self,
+        state: Optional[str] = None,
+        tenant_id: Optional[str] = None,
+        *,
+        view: Optional[str] = None,
+    ) -> Any:
+        # ``view`` is a transport-level projection hint for the HTTP layer;
+        # local dispatch has direct access to the store, so we accept but
+        # silently ignore it — callers get full task objects either way.
+        return self._plane.list_tasks(state, tenant_id)
+
     @property
     def store(self) -> Any:
         # Some CLI handlers (task ready/search/stats)
@@ -293,8 +305,10 @@ class RemoteDispatch:
         self,
         state: Optional[str] = None,
         tenant_id: Optional[str] = None,
+        *,
+        view: Optional[str] = None,
     ) -> List[_Dictish]:
-        return _wrap_list(self._get("/tasks", state=state, tenant_id=tenant_id))
+        return _wrap_list(self._get("/tasks", state=state, tenant_id=tenant_id, view=view))
 
     def ready_tasks(
         self,
