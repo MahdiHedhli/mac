@@ -14,12 +14,14 @@ import urllib.error
 import urllib.request
 from typing import Any, Callable, Dict, Optional
 
+from mac.models import MACError
+
 
 JsonDict = Dict[str, Any]
 Transport = Callable[[str, str, Optional[JsonDict], Optional[str]], Any]
 
 
-class HubClientError(RuntimeError):
+class HubClientError(MACError, RuntimeError):
     """Raised for transport-level failures (HTTP errors, network errors)."""
 
 

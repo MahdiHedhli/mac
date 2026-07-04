@@ -31,6 +31,13 @@ def _run(tmp_path, *args):
     return rc, json.loads(raw) if raw else None
 
 
+def _control_plane(tmp_path):
+    from mac.services import ControlPlane
+    from mac.store import SQLiteStore
+
+    return ControlPlane(SQLiteStore(str(tmp_path / "mac.db")))
+
+
 # ---------------------------------------------------------------------------
 # init
 # ---------------------------------------------------------------------------
@@ -551,6 +558,46 @@ def test_mac_cli_task_show(tmp_path):
     # task show returns {task: {...}, evidence: [], history: [], ...}
     assert detail["task"]["id"] == task["id"]
     assert detail["task"]["title"] == "Show me"
+
+
+def test_mac_cli_task_show_accepts_unique_prefix(tmp_path):
+    task_id = "task_d95bcaeec22242b8b3b4f729025d1c0b"
+    _control_plane(tmp_path).create_task("Show by prefix", _task_id=task_id)
+
+    rc, detail = _run(tmp_path, "task", "show", "task_d95bcaee")
+
+    assert rc == 0
+    assert detail["task"]["id"] == task_id
+    assert detail["task"]["title"] == "Show by prefix"
+
+
+def test_mac_cli_task_show_ambiguous_prefix_lists_candidates(tmp_path, capsys):
+    first = "task_d95bcaeec22242b8b3b4f729025d1c0b"
+    second = "task_d95bcaeeffffffffffffffffffffffff"
+    cp = _control_plane(tmp_path)
+    cp.create_task("First collision", _task_id=first)
+    cp.create_task("Second collision", _task_id=second)
+
+    rc = main(["--db", str(tmp_path / "mac.db"), "task", "show", "task_d95bcaee"])
+
+    assert rc == 1
+    err = capsys.readouterr().err
+    assert "ambiguous task id prefix task_d95bcaee" in err
+    assert first in err
+    assert second in err
+
+
+def test_mac_cli_task_show_unknown_prefix_errors_cleanly(tmp_path, capsys):
+    _control_plane(tmp_path).create_task(
+        "Different task",
+        _task_id="task_d95bcaeec22242b8b3b4f729025d1c0b",
+    )
+
+    rc = main(["--db", str(tmp_path / "mac.db"), "task", "show", "task_deadbeef"])
+
+    assert rc == 1
+    err = capsys.readouterr().err
+    assert "task not found: task_deadbeef" in err
 
 
 def test_mac_cli_task_ready_requires_completed_dependencies(tmp_path):

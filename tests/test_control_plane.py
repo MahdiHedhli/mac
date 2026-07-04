@@ -127,6 +127,72 @@ def register_agent(cp, name="agent", capabilities=None, resources=None):
     return cp.register_agent(machine.id, name, capabilities=capabilities, resources=agent_resources)
 
 
+def test_task_id_unique_prefix_resolves_to_full_task(cp):
+    task = cp.create_task(
+        "prefix target",
+        _task_id="task_d95bcaeec22242b8b3b4f729025d1c0b",
+    )
+    cp.create_task(
+        "other task",
+        _task_id="task_d95bcaff000000000000000000000000",
+    )
+
+    assert cp.resolve_task_id("task_d95bcaee") == task.id
+    assert cp.get_task("task_d95bcaee").id == task.id
+    assert cp.task_detail("task_d95bcaee")["task"]["id"] == task.id
+
+
+def test_task_id_ambiguous_prefix_lists_candidates(cp):
+    first = "task_d95bcaeec22242b8b3b4f729025d1c0b"
+    second = "task_d95bcaeeffffffffffffffffffffffff"
+    cp.create_task("first prefix collision", _task_id=first)
+    cp.create_task("second prefix collision", _task_id=second)
+
+    with pytest.raises(ValidationError) as excinfo:
+        cp.get_task("task_d95bcaee")
+
+    message = str(excinfo.value)
+    assert "ambiguous task id prefix task_d95bcaee" in message
+    assert first in message
+    assert second in message
+
+
+def test_task_id_unknown_prefix_errors_cleanly(cp):
+    cp.create_task(
+        "known task",
+        _task_id="task_d95bcaeec22242b8b3b4f729025d1c0b",
+    )
+
+    with pytest.raises(NotFoundError, match="task not found: task_deadbeef"):
+        cp.get_task("task_deadbeef")
+
+
+def test_task_id_prefix_claim_uses_full_id_in_related_rows(cp):
+    task = cp.create_task(
+        "claim by prefix",
+        required_capabilities=["python"],
+        _task_id="task_d95bcaeec22242b8b3b4f729025d1c0b",
+    )
+    agent = register_agent(cp, capabilities=["python"])
+
+    claimed, lease = cp.claim_task("task_d95bcaee", agent.id)
+
+    assert claimed.id == task.id
+    assert lease.task_id == task.id
+    assert cp.get_agent(agent.id).current_task_id == task.id
+
+
+def test_task_dependency_prefix_is_stored_as_full_id(cp):
+    parent = cp.create_task(
+        "dependency target",
+        _task_id="task_d95bcaeec22242b8b3b4f729025d1c0b",
+    )
+
+    child = cp.create_task("depends by prefix", dependencies=["task_d95bcaee"])
+
+    assert child.dependencies == [parent.id]
+
+
 def test_add_evidence_persists_durable_artifacts(cp):
     task = cp.create_task("capture artifacts")
     content = b"full worker stdout\n"

@@ -120,6 +120,73 @@ def _trunc(text: Any, n: int = 72) -> str:
     return s if len(s) <= n else s[: n - 1] + "…"
 
 
+_TASK_ID_PREFIX = "task_"
+_TASK_ID_HEX_LENGTH = 32
+_SHORT_TASK_ID_HEX_LENGTH = 8
+
+
+def _is_canonical_task_id(value: Any) -> bool:
+    text = str(value or "")
+    hex_part = text[len(_TASK_ID_PREFIX):]
+    return (
+        text.startswith(_TASK_ID_PREFIX)
+        and len(hex_part) == _TASK_ID_HEX_LENGTH
+        and all(ch in "0123456789abcdef" for ch in hex_part)
+    )
+
+
+def _unique_task_id_prefixes(task_ids: Iterable[Any]) -> Dict[str, str]:
+    """Return git-style unique task-id prefixes for canonical task ids."""
+    canonical = [str(task_id) for task_id in task_ids if _is_canonical_task_id(task_id)]
+    result = {task_id: task_id for task_id in canonical}
+    if not canonical:
+        return result
+    min_len = len(_TASK_ID_PREFIX) + _SHORT_TASK_ID_HEX_LENGTH
+    for task_id in canonical:
+        for width in range(min_len, len(task_id) + 1):
+            candidate = task_id[:width]
+            if sum(1 for other in canonical if other.startswith(candidate)) == 1:
+                result[task_id] = candidate
+                break
+    return result
+
+
+def _task_one_liner(
+    value: Dict[str, Any],
+    *,
+    ident: Optional[str] = None,
+    title_width: int = 72,
+) -> str:
+    return "%-36s %-12s %-10s %s" % (
+        ident if ident is not None else value.get("id", ""),
+        value.get("state", "?"),
+        (value.get("project") or "-"),
+        _trunc(value.get("title", ""), title_width),
+    )
+
+
+def _compact_task_one_liner(value: Dict[str, Any], *, ident: str) -> str:
+    return "%-13s %-12s %-10s %s" % (
+        ident,
+        value.get("state", "?"),
+        (value.get("project") or "-"),
+        _trunc(value.get("title", ""), 40),
+    )
+
+
+def _render_task_list_text(tasks: List[Dict[str, Any]], *, full_ids: bool = False) -> str:
+    if not tasks:
+        return "(none)"
+    if full_ids:
+        return "\n".join(_task_one_liner(task) for task in tasks)
+    prefixes = _unique_task_id_prefixes(task.get("id", "") for task in tasks)
+    lines = []
+    for task in tasks:
+        task_id = str(task.get("id", ""))
+        lines.append(_compact_task_one_liner(task, ident=prefixes.get(task_id, task_id)))
+    return "\n".join(lines)
+
+
 def _agent_hw_summary(d: dict) -> str:
     """Compact measured-hardware string for an agent line, from the
     ``resources.hardware`` block the agent reports at registration/heartbeat
@@ -159,12 +226,7 @@ def _one_liner(value: Any) -> str:
         "state" in d and "status" not in d
     )
     if is_task:
-        return "%-36s %-12s %-10s %s" % (
-            ident,
-            d.get("state", "?"),
-            (d.get("project") or "-"),
-            _trunc(d.get("title", "")),
-        )
+        return _task_one_liner(d, ident=str(ident))
     if "status" in d and ("name" in d or "current_task_id" in d or "capabilities" in d):
         cur = d.get("current_task_id")
         return "%-16s %-9s %-28s %s" % (
@@ -1187,6 +1249,9 @@ def cmd_task_list(args: argparse.Namespace) -> None:
     tasks = [task.to_dict() for task in cp.list_tasks(args.state)]
     if project is not None:
         tasks = [t for t in tasks if t.get("project") == project]
+    if not _OUTPUT_JSON:
+        print(_render_task_list_text(tasks, full_ids=getattr(args, "full_ids", False)))
+        return
     _print(tasks)
 
 
@@ -3853,6 +3918,7 @@ def build_parser() -> argparse.ArgumentParser:
     list_tasks.add_argument("--state")
     list_tasks.add_argument("--project", help="filter to this project (default: the cwd's project)")
     list_tasks.add_argument("--all", action="store_true", help="every project (disable cwd scoping)")
+    list_tasks.add_argument("--full-ids", action="store_true", help="show full task ids in text output")
     _set(cmd_task_list, list_tasks)
 
     show = task.add_parser("show")

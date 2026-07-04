@@ -18,6 +18,86 @@ def test_task_list_renders_one_liner_per_task():
     assert lines[1].startswith("task_def456")
 
 
+def test_task_list_text_shortens_full_task_ids_uniquely():
+    tasks = [
+        {
+            "id": "task_d95bcaeec22242b8b3b4f729025d1c0b",
+            "state": "open",
+            "project": "mac",
+            "title": "Do the first thing",
+        },
+        {
+            "id": "task_d95bcaff000000000000000000000000",
+            "state": "claimed",
+            "project": "mac",
+            "title": "Do the second thing",
+        },
+    ]
+
+    out = cli._render_task_list_text(tasks)
+    lines = out.splitlines()
+
+    assert lines[0].startswith("task_d95bcaee ")
+    assert lines[1].startswith("task_d95bcaff ")
+    assert tasks[0]["id"] not in out
+    assert tasks[1]["id"] not in out
+
+
+def test_task_list_text_expands_ambiguous_short_prefix():
+    tasks = [
+        {
+            "id": "task_d95bcaeec22242b8b3b4f729025d1c0b",
+            "state": "open",
+            "project": "mac",
+            "title": "First",
+        },
+        {
+            "id": "task_d95bcaeeffffffffffffffffffffffff",
+            "state": "open",
+            "project": "mac",
+            "title": "Second",
+        },
+    ]
+
+    lines = cli._render_task_list_text(tasks).splitlines()
+
+    assert lines[0].startswith("task_d95bcaeec ")
+    assert lines[1].startswith("task_d95bcaeef ")
+
+
+def test_task_list_text_full_ids_opt_out():
+    task_id = "task_d95bcaeec22242b8b3b4f729025d1c0b"
+    out = cli._render_task_list_text(
+        [{"id": task_id, "state": "open", "project": "mac", "title": "Do it"}],
+        full_ids=True,
+    )
+
+    assert out.startswith(task_id)
+
+
+def test_task_list_full_ids_flag_preserves_text_full_ids(monkeypatch, capsys):
+    task_id = "task_d95bcaeec22242b8b3b4f729025d1c0b"
+
+    class FakeTask:
+        def to_dict(self):
+            return {"id": task_id, "state": "open", "project": "mac", "title": "Do it"}
+
+    class FakePlane:
+        def list_tasks(self, state=None):
+            return [FakeTask()]
+
+    monkeypatch.setattr(cli, "_plane", lambda args: FakePlane())
+    monkeypatch.setattr(cli, "_effective_read_project", lambda args: None)
+    cli._set_output_json(False)
+    try:
+        rc = cli.main(["task", "list", "--full-ids"])
+    finally:
+        cli._set_output_json(False)
+
+    assert rc == 0
+    assert capsys.readouterr().out.startswith(task_id)
+
+
 def test_empty_list_is_none():
     assert cli._render_text([]) == "(none)"
 
