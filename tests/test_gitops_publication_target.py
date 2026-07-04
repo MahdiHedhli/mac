@@ -229,6 +229,7 @@ def _advance_canonical(tmp_path: Path, canonical: Path, filename: str, content: 
     _git(tmp_path, "clone", "--branch", "main", canonical.as_uri(), str(other))
     _git(other, "config", "user.email", "peer@example.invalid")
     _git(other, "config", "user.name", "peer")
+    _git(other, "checkout", "main")
     (other / filename).write_text(content, encoding="utf-8")
     _git(other, "add", filename)
     _git(other, "commit", "-m", "peer change: %s" % filename)

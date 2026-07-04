@@ -103,6 +103,10 @@ def _read_json_arg(
 # Output mode. Text (human-readable one-liners) is the DEFAULT; the global
 # --json flag switches every command to JSON. Set from main().
 _OUTPUT_JSON = False
+_TEXT_FULL_TASK_IDS = False
+_TASK_ID_PREFIX = "task_"
+_TASK_SHORT_HEX_CHARS = 8
+_TASK_FULL_HEX_CHARS = 32
 
 
 def _set_output_json(enabled: bool) -> None:
@@ -118,6 +122,55 @@ def _unwrap(value: Any) -> Any:
 def _trunc(text: Any, n: int = 72) -> str:
     s = "" if text is None else str(text).replace("\n", " ").strip()
     return s if len(s) <= n else s[: n - 1] + "…"
+
+
+def _is_full_task_id(value: Any) -> bool:
+    text = str(value or "")
+    if not text.startswith(_TASK_ID_PREFIX):
+        return False
+    suffix = text[len(_TASK_ID_PREFIX):]
+    return len(suffix) == _TASK_FULL_HEX_CHARS and all(
+        ch in "0123456789abcdef" for ch in suffix
+    )
+
+
+def _short_task_id(task_id: str, all_task_ids: Iterable[str]) -> str:
+    if not _is_full_task_id(task_id):
+        return task_id
+    full_ids = [item for item in all_task_ids if _is_full_task_id(item)]
+    for hex_chars in range(_TASK_SHORT_HEX_CHARS, _TASK_FULL_HEX_CHARS + 1):
+        candidate = task_id[: len(_TASK_ID_PREFIX) + hex_chars]
+        if sum(1 for item in full_ids if item.startswith(candidate)) == 1:
+            return candidate
+    return task_id
+
+
+def _with_short_task_ids(
+    values: Iterable[Any],
+    *,
+    all_task_ids: Optional[Iterable[str]] = None,
+) -> List[Any]:
+    items = list(values)
+    if all_task_ids is None:
+        ids = []
+        for item in items:
+            data = _unwrap(item)
+            if isinstance(data, dict):
+                ids.append(str(data.get("id") or ""))
+    else:
+        ids = list(all_task_ids)
+    shortened: List[Any] = []
+    for item in items:
+        data = _unwrap(item)
+        if not isinstance(data, dict) or not str(data.get("id", "")).startswith(
+            _TASK_ID_PREFIX
+        ):
+            shortened.append(item)
+            continue
+        rendered = dict(data)
+        rendered["id"] = _short_task_id(str(rendered.get("id") or ""), ids)
+        shortened.append(rendered)
+    return shortened
 
 
 def _agent_hw_summary(d: dict) -> str:
@@ -187,6 +240,8 @@ def _render_text(value: Any) -> str:
     if value is None:
         return "(none)"
     if isinstance(value, list):
+        if not _TEXT_FULL_TASK_IDS:
+            value = _with_short_task_ids(value)
         return "\n".join(_one_liner(v) for v in value) if value else "(none)"
     if isinstance(value, dict):
         # Detail wrapper (e.g. `task show` -> {task, evidence, history, reviews,
@@ -1182,12 +1237,26 @@ def cmd_task_create(args: argparse.Namespace) -> None:
 
 
 def cmd_task_list(args: argparse.Namespace) -> None:
+    global _TEXT_FULL_TASK_IDS
     cp = _plane(args)
     project = _effective_read_project(args)
     tasks = [task.to_dict() for task in cp.list_tasks(args.state)]
     if project is not None:
         tasks = [t for t in tasks if t.get("project") == project]
-    _print(tasks)
+    pre_shortened = False
+    if not _OUTPUT_JSON and not getattr(args, "full_ids", False):
+        all_task_ids = [
+            str(task.to_dict().get("id") or "")
+            for task in cp.list_tasks()
+        ]
+        tasks = _with_short_task_ids(tasks, all_task_ids=all_task_ids)
+        pre_shortened = True
+    old = _TEXT_FULL_TASK_IDS
+    _TEXT_FULL_TASK_IDS = bool(getattr(args, "full_ids", False)) or pre_shortened
+    try:
+        _print(tasks)
+    finally:
+        _TEXT_FULL_TASK_IDS = old
 
 
 def cmd_task_show(args: argparse.Namespace) -> None:
@@ -3853,6 +3922,7 @@ def build_parser() -> argparse.ArgumentParser:
     list_tasks.add_argument("--state")
     list_tasks.add_argument("--project", help="filter to this project (default: the cwd's project)")
     list_tasks.add_argument("--all", action="store_true", help="every project (disable cwd scoping)")
+    list_tasks.add_argument("--full-ids", action="store_true", help="show full task ids in text output")
     _set(cmd_task_list, list_tasks)
 
     show = task.add_parser("show")

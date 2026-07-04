@@ -3640,8 +3640,36 @@ class ControlPlane:
         )
         return self._repository_from_row(row) if row is not None else None
 
+    def _resolve_task_id(self, task_id: str) -> str:
+        candidate = str(task_id or "").strip()
+        if not candidate:
+            raise NotFoundError("task not found: %s" % task_id)
+        row = self.store.query_one("SELECT id FROM tasks WHERE id = ?", (candidate,))
+        if row is not None:
+            return str(row["id"])
+        if not candidate.startswith("task_"):
+            raise NotFoundError("task not found: %s" % candidate)
+        like_prefix = (
+            candidate.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+        )
+        rows = self.store.query_all(
+            "SELECT id FROM tasks WHERE id LIKE ? ESCAPE '\\' ORDER BY id LIMIT 11",
+            (like_prefix + "%",),
+        )
+        if not rows:
+            raise NotFoundError("task not found: %s" % candidate)
+        if len(rows) > 1:
+            matches = [str(row["id"]) for row in rows]
+            suffix = ", ..." if len(matches) > 10 else ""
+            raise ValidationError(
+                "ambiguous task id prefix %s matches: %s%s"
+                % (candidate, ", ".join(matches[:10]), suffix)
+            )
+        return str(rows[0]["id"])
+
     def get_task(self, task_id: str) -> Task:
-        row = self.store.query_one("SELECT * FROM tasks WHERE id = ?", (task_id,))
+        resolved_task_id = self._resolve_task_id(task_id)
+        row = self.store.query_one("SELECT * FROM tasks WHERE id = ?", (resolved_task_id,))
         if row is None:
             raise NotFoundError("task not found: %s" % task_id)
         return self._task_from_row(row)
@@ -3781,6 +3809,7 @@ class ControlPlane:
         actor: str = "human",
     ) -> Task:
         task = self.get_task(task_id)
+        task_id = task.id
         updates: List[str] = []
         params: List[Any] = []
         detail: JsonDict = {}
@@ -3905,6 +3934,7 @@ class ControlPlane:
         lines = [ln.rstrip() for ln in summary.splitlines() if ln.strip()][:6]
         summary = "\n".join(lines)[:1200]
         task = self.get_task(task_id)
+        task_id = task.id
         metadata = ensure_json_object(task.metadata)
         activity = metadata.get("activity")
         if not isinstance(activity, list):
@@ -3933,6 +3963,7 @@ class ControlPlane:
         pause). No-op if the task is not held.
         """
         task = self.get_task(task_id)
+        task_id = task.id
         md = ensure_json_object(task.metadata)
         if not md.pop("no_dispatch", None):
             return task
@@ -3970,6 +4001,7 @@ class ControlPlane:
         actor: str = "human",
     ) -> JsonDict:
         parent = self.get_task(task_id)
+        task_id = parent.id
         if parent.state not in {
             TaskState.OPEN.value,
             TaskState.BLOCKED.value,
@@ -4209,6 +4241,7 @@ class ControlPlane:
 
     def delete_task(self, task_id: str, *, force: bool = False, actor: str = "human") -> None:
         task = self.get_task(task_id)
+        task_id = task.id
         active = self.store.query_one(
             "SELECT 1 FROM leases WHERE task_id = ? AND status = ? LIMIT 1",
             (task_id, LeaseStatus.ACTIVE.value),
@@ -4560,6 +4593,7 @@ class ControlPlane:
         publication_limit: Optional[int] = None,
     ) -> JsonDict:
         task = self.get_task(task_id)
+        task_id = task.id
         return {
             "task": task.to_dict(),
             "history": [
@@ -4739,7 +4773,9 @@ class ControlPlane:
         )
 
     def task_summary(self, task_id: str) -> JsonDict:
-        task = self.get_task(task_id).to_dict()
+        task_obj = self.get_task(task_id)
+        task_id = task_obj.id
+        task = task_obj.to_dict()
         evidence = [item.to_dict() for item in self.list_evidence(task_id)]
         reviews = [item.to_dict() for item in self.list_reviews(task_id)]
         approved_reviews = [review for review in reviews if review["status"] == ReviewStatus.APPROVED.value]
@@ -4776,7 +4812,7 @@ class ControlPlane:
         task_id: str,
         limit: Optional[int] = None,
     ) -> List[HistoryEvent]:
-        self.get_task(task_id)
+        task_id = self.get_task(task_id).id
         limit_value = None if limit is None else max(0, int(limit))
         if limit_value == 0:
             return []
@@ -5851,6 +5887,7 @@ class ControlPlane:
         target = _state_value(target_state)
         if conn is None:
             task = self.get_task(task_id)
+            task_id = task.id
         else:
             task_row = conn.execute(
                 "SELECT * FROM tasks WHERE id = ?", (task_id,)
@@ -6125,6 +6162,7 @@ class ControlPlane:
         prior state, and why. Recovery counterpart to :meth:`reopen_task`.
         """
         task = self.get_task(task_id)
+        task_id = task.id
         if task.state == TaskState.COMPLETED.value:
             return task
         now = utcnow()
@@ -6185,6 +6223,7 @@ class ControlPlane:
         sync_beads: bool = True,
     ) -> Tuple[Task, Lease]:
         task = self.get_task(task_id)
+        task_id = task.id
         agent = self.get_agent(agent_id)
         if (
             task.state == TaskState.BLOCKED.value
@@ -6431,6 +6470,7 @@ class ControlPlane:
 
     def start_task(self, task_id: str, agent_id: str, *, drain_outbox: bool = True) -> Task:
         task = self.get_task(task_id)
+        task_id = task.id
         # PR2c (spec §6.3): accept either the lease owner OR a delegated
         # actor (recorded via delegate_lease). Renewal / release stay
         # strictly owner-only and are unchanged.
@@ -6459,6 +6499,7 @@ class ControlPlane:
         drain_outbox: bool = True,
     ) -> Task:
         task = self.get_task(task_id)
+        task_id = task.id
         # PR2c (spec §6.3): accept either the lease owner OR a delegated
         # actor (recorded via delegate_lease).
         if not self._lease_actor_allowed(task, agent_id):
@@ -6504,6 +6545,7 @@ class ControlPlane:
         sync_beads: bool = True,
     ) -> Evidence:
         task = self.get_task(task_id)
+        task_id = task.id
         if task.state in {TaskState.CLAIMED.value, TaskState.RUNNING.value}:
             if not self._lease_actor_allowed(task, created_by):
                 raise AuthorizationError("agent does not own task lease")
@@ -6902,6 +6944,7 @@ class ControlPlane:
         task_id: str,
         limit: Optional[int] = None,
     ) -> List[Evidence]:
+        task_id = self.get_task(task_id).id
         limit_value = None if limit is None else max(0, int(limit))
         if limit_value == 0:
             return []
@@ -9731,6 +9774,7 @@ class ControlPlane:
         task_id: str,
         limit: Optional[int] = None,
     ) -> List[Review]:
+        task_id = self.get_task(task_id).id
         return self.reviews.list_reviews(task_id, limit=limit)
 
     def publish_task(self, *args: Any, **kwargs: Any) -> Publication:
@@ -10004,6 +10048,7 @@ class ControlPlane:
         if evidence_id is None:
             raise ValidationError("publication requires evidence")
         task = self.get_task(task_id)
+        task_id = task.id
         evidence = self.get_evidence(str(evidence_id))
         if evidence.task_id != task_id:
             raise ValidationError("publication evidence must belong to task")
@@ -10034,6 +10079,7 @@ class ControlPlane:
 
     def _publication_review_executor_problems(self, task_id: str) -> List[str]:
         task = self.get_task(task_id)
+        task_id = task.id
         approved = [
             review
             for review in self.list_reviews(task_id)
