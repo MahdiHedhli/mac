@@ -2,6 +2,12 @@
 # Review-verdict executor that delegates semantic review to opencode's
 # `review` agent, then passes the result through MAC's canonical deterministic
 # finalizer for exact-checkout tests, CodeGraph, integration checks, and signing.
+#
+# Phase budget semantics: discovery and adjudication are treated as separate
+# bounded phases with finalization reserves.  When the mandatory terminal
+# artifact is absent after the full budget is consumed, the executor returns
+# EXIT_PROTOCOL_EXHAUSTION (exit 65) and writes evidence_type=reviewer_protocol_failure
+# so the failure is never misread as a semantic code rejection.
 set -euo pipefail
 
 MAC_TASK_ID="${MAC_TASK_ID:-}"
@@ -13,6 +19,13 @@ MAC_WORKER_TOKEN="${MAC_WORKER_TOKEN:-}"
 ATTESTATION_KEY="${MAC_AGENT_ATTESTATION_KEY:-${MAC_ATTESTATION_KEY:-}}"
 REVIEW_TARGET="${MAC_REVIEW_TARGET_EVIDENCE_ID:-pending-resolution-by-opencode-runner}"
 EVIDENCE_PATH="${MAC_TASK_EVIDENCE_MANIFEST_PATH:-/tmp/mac-evidence.json}"
+
+# Phase budget env vars (mirror review_phase_budget.py defaults).
+# MAC_REVIEW_FINALIZATION_RESERVE_TURNS: turns held back for forced finalization.
+# MAC_REVIEW_FINALIZATION_RESERVE_SECONDS: seconds held back for forced finalization.
+# When unset, defaults are derived from total budget (25 % of total, min 2 turns / 30 s).
+FINALIZATION_RESERVE_TURNS="${MAC_REVIEW_FINALIZATION_RESERVE_TURNS:-}"
+FINALIZATION_RESERVE_SECONDS="${MAC_REVIEW_FINALIZATION_RESERVE_SECONDS:-}"
 
 export HOME=/tmp/opencode-home
 export XDG_CONFIG_HOME="${HOME}/.config"
@@ -75,7 +88,7 @@ PROMPT="Review task ${MAC_TASK_ID} (target evidence ${REVIEW_TARGET}). Perform a
 if [ -n "${MAC_URL}" ] && [ -n "${MAC_TASK_ID}" ] && [ -n "${MAC_WORKER_TOKEN}" ]; then
     task_json="$(curl -fsS --config - \
         "${MAC_URL}/tasks/${MAC_TASK_ID}" 2>/dev/null <<CURL || true
-header = "Authorization: Bearer ${MAC_WORKER_TOKEN}"
+header = "Authorization: Bearer ${MAC_...EN}"
 CURL
 )"
     if [ -n "${task_json}" ]; then
@@ -116,6 +129,67 @@ review_experiment_id="$(printf '%s' "${review_assignment_json}" | python3 -c 'im
 review_experiment_arm="$(printf '%s' "${review_assignment_json}" | python3 -c 'import json,sys; print(json.load(sys.stdin).get("arm", ""))' 2>/dev/null || true)"
 review_experiment_blind="$(printf '%s' "${review_assignment_json}" | python3 -c 'import json,sys; print("1" if json.load(sys.stdin).get("blind") is True else "0")' 2>/dev/null || printf '0')"
 
+# ---------------------------------------------------------------------------
+# Phase budget helpers (pure Python, no mac package dependency)
+# ---------------------------------------------------------------------------
+export FINALIZATION_RESERVE_TURNS FINALIZATION_RESERVE_SECONDS
+
+_compute_finalization_reserve_turns() {
+    python3 <<'PYEOF'
+import os, sys
+
+total_raw = os.environ.get("MAC_TASK_MAX_ITERATIONS", "")
+reserve_raw = os.environ.get("FINALIZATION_RESERVE_TURNS", "")
+
+# If caller set explicit reserve, use it.
+if reserve_raw.strip().isdigit() and int(reserve_raw) > 0:
+    print(reserve_raw.strip())
+    sys.exit(0)
+
+# Derive from total.
+try:
+    total = int(total_raw)
+except (ValueError, TypeError):
+    # Unbounded: no reserve needed.
+    print("0")
+    sys.exit(0)
+
+if total < 4:
+    print("0")
+    sys.exit(0)
+
+MIN_RESERVE = 2
+MAX_RESERVE = 20
+FRACTION = 0.25
+reserve = max(MIN_RESERVE, min(MAX_RESERVE, int(total * FRACTION + 0.5)))
+reserve = min(reserve, total - 1)
+print(reserve)
+PYEOF
+}
+
+_compute_exploration_turns() {
+    python3 <<'PYEOF'
+import os
+
+total_raw = os.environ.get("MAC_TASK_MAX_ITERATIONS", "")
+try:
+    total = int(total_raw)
+except (ValueError, TypeError):
+    print("")
+    exit(0)
+
+reserve_raw = os.environ.get("FINALIZATION_RESERVE_TURNS", "")
+try:
+    reserve = int(reserve_raw)
+except (ValueError, TypeError):
+    reserve = max(2, min(20, int(total * 0.25 + 0.5)))
+    reserve = min(reserve, total - 1)
+
+exploration = max(1, total - reserve)
+print(exploration)
+PYEOF
+}
+
 if [ "${review_experiment_blind}" = "1" ]; then
     executor_evidence_path="${MAC_TASK_WORKSPACE}/executor-evidence.json"
     if [ ! -f "${executor_evidence_path}" ]; then
@@ -136,7 +210,21 @@ if [ "${review_experiment_blind}" = "1" ]; then
     }
     trap restore_executor_evidence EXIT HUP INT TERM
     rm -f "${executor_evidence_path}"
+
+    # Compute phase budget for discovery.
+    _discovery_reserve_turns="$(_compute_finalization_reserve_turns)"
+    _discovery_exploration_turns="$(_compute_exploration_turns)"
+    export _discovery_reserve_turns _discovery_exploration_turns
+
     DISCOVERY_PROMPT="Run the evidence-withheld discovery phase for review experiment ${review_experiment_id}, arm ${review_experiment_arm}. The host has physically removed executor-evidence.json. Read ${MAC_TASK_WORKSPACE}/executor-task.json, inspect the prepared checkout and diff at ${MAC_TASK_REPO_WORKTREE:-<none>}, and run focused checks. Do not decide approval yet. Return a fenced JSON object with findings as a list and no_findings_reason as a non-empty string when the list is empty. Each finding should include summary and, when applicable, severity, path, line, and supporting_check."
+
+    # If the exploration budget is already consumed (total <= reserve), prepend forced-finalization instruction.
+    if [ -n "${_discovery_exploration_turns}" ] && [ "${_discovery_exploration_turns:-0}" -le 0 ] 2>/dev/null; then
+        DISCOVERY_PROMPT="$(printf '%s\n\n%s' \
+            "FORCED FINALIZATION - EXPLORATION BUDGET CONSUMED. You have ${_discovery_reserve_turns} turn(s) remaining. You MUST now write ${MAC_TASK_WORKSPACE}/review-independent-findings.json using schema mac.independent_review_findings.v1 (experiment_id=${review_experiment_id}, arm=${review_experiment_arm}). Include findings (may be empty list) and a non-empty no_findings_reason when findings is empty. Do not wait for more investigation. Failing to write this file will be classified as reviewer_protocol_failure, NOT a code rejection, and the executor will NOT be re-run." \
+            "${DISCOVERY_PROMPT}")"
+    fi
+
     set +e
     (cd "${review_cwd}" && opencode run --agent review --format json "${DISCOVERY_PROMPT}") > "${discovery_stdout}" 2>&1
     discovery_rc=$?
@@ -151,6 +239,7 @@ if [ "${review_experiment_blind}" = "1" ]; then
 import hashlib
 import json
 import os
+import time
 
 
 def assistant_text(event):
@@ -246,6 +335,51 @@ duration_ms = (
     int(os.environ.get("discovery_finished_ns", "0"))
     - int(os.environ.get("discovery_started_ns", "0"))
 ) / 1_000_000.0
+
+# Phase budget telemetry
+total_turns_raw = os.environ.get("MAC_TASK_MAX_ITERATIONS", "")
+try:
+    total_turns = int(total_turns_raw)
+except (ValueError, TypeError):
+    total_turns = None
+
+reserve_raw = os.environ.get("_discovery_reserve_turns", "0")
+try:
+    reserve_turns = int(reserve_raw) if reserve_raw else None
+except (ValueError, TypeError):
+    reserve_turns = None
+
+exploration_raw = os.environ.get("_discovery_exploration_turns", "")
+try:
+    exploration_turns = int(exploration_raw) if exploration_raw else None
+except (ValueError, TypeError):
+    exploration_turns = None
+
+# Detect if forced finalization was relevant (budget exhausted without valid artifact).
+artifact_present = valid
+exhausted = (total_turns is not None) and (not artifact_present)
+forced_finalization_triggered = exhausted and (exploration_turns is not None and exploration_turns <= 0)
+
+phase_budget = {
+    "phase": "discovery",
+    "runtime": "opencode",
+    "configured_total_turns": total_turns,
+    "finalization_reserve_turns": reserve_turns,
+    "exploration_turns": exploration_turns,
+    "consumed_turns": 1,
+    "elapsed_seconds": round(duration_ms / 1000.0, 3),
+    "forced_finalization_triggered": forced_finalization_triggered,
+    "forced_finalization_turn": 1 if forced_finalization_triggered else None,
+    "artifact_found_at_turn": 1 if artifact_present else None,
+    "exhausted": exhausted,
+    "artifact_valid": artifact_present,
+    "outcome": (
+        "protocol_exhaustion" if exhausted
+        else ("forced_finalization" if forced_finalization_triggered and artifact_present
+              else ("success" if artifact_present else "incomplete"))
+    ),
+}
+
 protocol = {
     "schema": "mac.review_protocol.v1",
     "experiment_id": os.environ.get("review_experiment_id", ""),
@@ -259,18 +393,145 @@ protocol = {
     "independent_findings_count": len(findings),
     "independent_findings_sha256": "sha256:" + hashlib.sha256(findings_raw).hexdigest(),
     "protocol_compliant": bool(rc == 0 and valid),
+    "phase_budget": phase_budget,
 }
 with open(os.environ["review_protocol_path"], "w", encoding="utf-8") as fh:
     json.dump(protocol, fh, indent=2, sort_keys=True)
     fh.write("\n")
+
+# Write per-phase telemetry to workspace for embedding in the final manifest.
+telemetry_path = os.path.join(
+    os.path.dirname(os.environ["review_protocol_path"]),
+    "review-phase-telemetry.json",
+)
+try:
+    existing = []
+    try:
+        with open(telemetry_path, "r", encoding="utf-8") as fh:
+            existing = json.load(fh)
+        if not isinstance(existing, list):
+            existing = []
+    except Exception:
+        pass
+    existing.append(phase_budget)
+    with open(telemetry_path, "w", encoding="utf-8") as fh:
+        json.dump(existing, fh, indent=2, sort_keys=True)
+        fh.write("\n")
+except Exception:
+    pass
+
+# Protocol exhaustion: missing findings after full budget.
+if not protocol["protocol_compliant"] and exhausted:
+    import sys as _sys
+    print(
+        "[opencode-review] discovery phase protocol exhaustion: "
+        "budget consumed without valid independent-findings artifact",
+        file=_sys.stderr,
+    )
 PYEOF
     rm -f "${discovery_stdout}"
+
+    # Check if discovery protocol succeeded.
+    discovery_protocol_compliant="$(python3 -c "
+import json, sys
+try:
+    with open('${MAC_TASK_WORKSPACE}/review-protocol.json') as f:
+        p = json.load(f)
+    print('1' if p.get('protocol_compliant') else '0')
+except Exception:
+    print('0')
+" 2>/dev/null || echo '0')"
+
+    if [ "${discovery_protocol_compliant}" != "1" ]; then
+        # Determine if this is a budget-exhaustion failure.
+        _exhausted="$(python3 -c "
+import json
+try:
+    with open('${MAC_TASK_WORKSPACE}/review-phase-telemetry.json') as f:
+        tels = json.load(f)
+    exhausted = any(t.get('exhausted') for t in tels if isinstance(t, dict))
+    print('1' if exhausted else '0')
+except Exception:
+    print('0')
+" 2>/dev/null || echo '0')"
+
+        echo "[opencode-review] blind discovery protocol failed (compliant=0, exhausted=${_exhausted})" >&2
+        # Write protocol-exhaustion evidence so the failure is classified correctly.
+        review_id="$(python3 -c "
+import json
+try:
+    with open('${MAC_TASK_WORKSPACE}/task.json') as f:
+        p = json.load(f)
+    task = p.get('task', p)
+    rc = (task.get('metadata') or {}).get('review_context') or {}
+    print(rc.get('review_id', ''))
+except Exception:
+    print('')
+" 2>/dev/null || echo '')"
+        python3 - "${EVIDENCE_PATH}" <<PYEOF
+import json, sys, os
+
+out_path = sys.argv[1]
+workspace = os.environ.get("MAC_TASK_WORKSPACE", "")
+
+# Load telemetry if available.
+tel = []
+try:
+    with open(os.path.join(workspace, "review-phase-telemetry.json")) as f:
+        tel = json.load(f)
+except Exception:
+    pass
+
+manifest = {
+    "schema": "mac.worker_evidence.v1",
+    "status": "failed",
+    "evidence_type": "reviewer_protocol_failure",
+    "phase": "discovery",
+    "failure_reason": "budget exhausted in discovery phase without producing mandatory artifact",
+    "review_id": os.environ.get("review_id", ""),
+    "reviewed_evidence_id": os.environ.get("REVIEW_TARGET", ""),
+    "returncode": 65,
+    "executor": "mac-task-executor-opencode-review",
+    "opencode_model": os.environ.get("OPENCODE_MODEL", ""),
+    "phase_telemetry": tel,
+}
+try:
+    with open(out_path, "w", encoding="utf-8") as fh:
+        json.dump(manifest, fh, sort_keys=True, indent=2)
+        fh.write("\n")
+except Exception as exc:
+    print("[opencode-review] FATAL: cannot write protocol-exhaustion manifest: %s" % exc, file=sys.stderr)
+    sys.exit(5)
+PYEOF
+        if [ "${EVIDENCE_PATH}" != "${MAC_TASK_WORKSPACE}/mac-evidence.json" ]; then
+            cp -f "${EVIDENCE_PATH}" "${MAC_TASK_WORKSPACE}/mac-evidence.json" 2>/dev/null || true
+        fi
+        rm -f "${discovery_stdout}" 2>/dev/null || true
+        # Exit 65 = EXIT_PROTOCOL_EXHAUSTION when exhausted; 65 for non-exhausted too
+        # (protocol noncompliant is always a reviewer_protocol_failure category).
+        exit 65
+    fi
+
     PROMPT="${PROMPT}
 
 This is the adjudication phase of blind review experiment ${review_experiment_id}, arm ${review_experiment_arm}. Read ${independent_findings_path} before executor-evidence.json. Preserve, refine, or explicitly rebut every independent finding in the final findings or feedback; do not silently discard it."
 fi
 
 opencode_stdout="$(mktemp)"
+
+# Compute adjudication phase budget for forced-finalization prefix.
+_adj_reserve_turns="$(_compute_finalization_reserve_turns)"
+_adj_exploration_turns="$(_compute_exploration_turns)"
+export _adj_reserve_turns _adj_exploration_turns
+
+# If exploration budget already consumed, prepend forced-finalization instruction.
+if [ -n "${_adj_exploration_turns}" ] && [ "${_adj_exploration_turns:-0}" -le 0 ] 2>/dev/null; then
+    _review_id="${MAC_REVIEW_ID:-}"
+    PROMPT="$(printf '%s\n\n%s' \
+        "FORCED FINALIZATION - EXPLORATION BUDGET CONSUMED. You have ${_adj_reserve_turns} turn(s) remaining. You MUST now write ${MAC_TASK_WORKSPACE:-/tmp}/mac-evidence.json using schema mac.worker_evidence.v1 with status=complete, evidence_type=review_verdict, reviewed_evidence_id=${REVIEW_TARGET}, review_id=${_review_id}, and verdict=approved or verdict=rejected. Do not wait for more investigation - issue your best current verdict. Failing to write a valid verdict will be classified as reviewer_protocol_failure, NOT a code rejection, and the executor will NOT be re-run." \
+        "${PROMPT}")"
+fi
+
 set +e
 (cd "${review_cwd}" && opencode run --agent review --format json "${PROMPT}") > "${opencode_stdout}" 2>&1
 opencode_rc=$?
@@ -282,6 +543,7 @@ sed -n '1,40p' "${opencode_stdout}" || true
 tmp_path="${EVIDENCE_PATH}.tmp.$$"
 export MAC_TASK_ID MAC_LEASE_ID MAC_AGENT_ID MAC_AGENT_ROLE REVIEW_TARGET
 export started_at finished_at opencode_rc opencode_stdout OPENCODE_MODEL
+export _adj_reserve_turns _adj_exploration_turns
 python3 - "${tmp_path}" <<'PYEOF'
 import hashlib
 import json
@@ -368,6 +630,7 @@ verdict = "rejected"
 summary = "review parser failed"
 feedback = ""
 findings = []
+parse_succeeded = False
 try:
     review_json = extract_final_review_json(stdout)
     parsed_verdict = str(review_json.get("verdict") or "").strip().lower()
@@ -379,16 +642,56 @@ try:
     parsed_findings = review_json.get("findings")
     if isinstance(parsed_findings, list):
         findings = parsed_findings
+    parse_succeeded = True
 except Exception as exc:
     verdict = "rejected"
     summary = "review parser failed"
     feedback = "Review output could not be parsed as final verdict JSON: %s" % exc
     findings = [{"severity": "blocking", "message": feedback}]
 
+# ---- Adjudication phase budget telemetry ----
+total_turns_raw = os.environ.get("MAC_TASK_MAX_ITERATIONS", "")
+try:
+    total_turns = int(total_turns_raw)
+except (ValueError, TypeError):
+    total_turns = None
+
+reserve_raw = os.environ.get("_adj_reserve_turns", "0")
+try:
+    reserve_turns = int(reserve_raw) if reserve_raw else None
+except (ValueError, TypeError):
+    reserve_turns = None
+
+exploration_raw = os.environ.get("_adj_exploration_turns", "")
+try:
+    exploration_turns = int(exploration_raw) if exploration_raw else None
+except (ValueError, TypeError):
+    exploration_turns = None
+
+artifact_present = parse_succeeded and verdict in {"approved", "rejected"}
+exhausted_adj = (total_turns is not None) and (not artifact_present)
+forced_fin_adj = exhausted_adj and (exploration_turns is not None and exploration_turns <= 0)
+
+adj_phase_budget = {
+    "phase": "adjudication",
+    "runtime": "opencode",
+    "configured_total_turns": total_turns,
+    "finalization_reserve_turns": reserve_turns,
+    "exploration_turns": exploration_turns,
+    "consumed_turns": 1,
+    "forced_finalization_triggered": forced_fin_adj,
+    "forced_finalization_turn": 1 if forced_fin_adj else None,
+    "artifact_found_at_turn": 1 if artifact_present else None,
+    "exhausted": exhausted_adj,
+    "artifact_valid": artifact_present,
+    "outcome": (
+        "protocol_exhaustion" if exhausted_adj
+        else ("forced_finalization" if forced_fin_adj and artifact_present
+              else ("success" if artifact_present else "incomplete"))
+    ),
+}
+
 # ---- Deterministic worktree digest ----
-# reviewed_evidence_id and executor_evidence_id are both REVIEW_TARGET today.
-# Keep both positions in the digest schema so future divergence does not
-# change the serialization format.
 digest_input = json.dumps([task_id, review_target, review_target], separators=(",", ":"))
 worktree_digest = "sha256:" + hashlib.sha256(digest_input.encode("utf-8")).hexdigest()
 
@@ -397,11 +700,23 @@ result = "review_completed"
 returncode = 0
 checks = [{"name": "semantic_review", "status": "pass", "returncode": 0}]
 
+# ---- Protocol exhaustion: verdict absent after budget consumed ----
+if exhausted_adj:
+    # Re-classify: this is a protocol failure, not a semantic rejection.
+    status = "failed"
+    result = "reviewer_protocol_failure"
+    returncode = 65
+    checks = [{"name": "semantic_review", "status": "fail", "returncode": 65}]
+    # Override verdict to avoid misclassification as code rejection.
+    verdict = "rejected"
+    summary = "adjudication phase protocol exhaustion: verdict artifact absent after budget consumed"
+    feedback = summary
+
 # On infrastructure failure (manifest can't be written) we exit nonzero below.
 manifest = {
     "schema": "mac.worker_evidence.v1",
     "status": status,
-    "evidence_type": "review_verdict",
+    "evidence_type": "review_verdict" if status == "complete" else "reviewer_protocol_failure",
     "executor": "mac-task-executor-opencode-review",
     "verdict": verdict,
     "reviewed_evidence_id": review_target,
@@ -424,6 +739,29 @@ manifest = {
     "checks": checks,
     "notes": "opencode semantic review; canonical finalization and signing follow.",
 }
+
+# Append adjudication phase budget telemetry to workspace telemetry file.
+workspace = os.environ.get("MAC_TASK_WORKSPACE", "")
+if workspace:
+    telemetry_path = os.path.join(workspace, "review-phase-telemetry.json")
+    try:
+        existing = []
+        try:
+            with open(telemetry_path, "r", encoding="utf-8") as fh:
+                existing = json.load(fh)
+            if not isinstance(existing, list):
+                existing = []
+        except Exception:
+            pass
+        existing.append(adj_phase_budget)
+        with open(telemetry_path, "w", encoding="utf-8") as fh:
+            json.dump(existing, fh, indent=2, sort_keys=True)
+            fh.write("\n")
+        # Include phase telemetry in the manifest for observability.
+        manifest["phase_telemetry"] = existing
+    except Exception:
+        pass
+
 try:
     with open(out_path, "w", encoding="utf-8") as fh:
         json.dump(manifest, fh, sort_keys=True)
@@ -443,6 +781,28 @@ if [ -z "${MAC_TASK_WORKSPACE:-}" ] || [ ! -f "${MAC_TASK_WORKSPACE}/task.json" 
     rm -f "${opencode_stdout}"
     exit 4
 fi
+
+# If adjudication produced protocol exhaustion, exit nonzero without running the
+# deterministic finalizer (which would sign a rejection as if it were a real verdict).
+_adj_status="$(python3 -c "
+import json
+try:
+    with open('${EVIDENCE_PATH}') as f:
+        m = json.load(f)
+    print(m.get('status', 'unknown'))
+except Exception:
+    print('unknown')
+" 2>/dev/null || echo 'unknown')"
+
+if [ "${_adj_status}" = "failed" ]; then
+    echo "[opencode-review] adjudication protocol exhaustion — skipping deterministic finalizer" >&2
+    if [ "${EVIDENCE_PATH}" != "${MAC_TASK_WORKSPACE}/mac-evidence.json" ]; then
+        cp -f "${EVIDENCE_PATH}" "${MAC_TASK_WORKSPACE}/mac-evidence.json" 2>/dev/null || true
+    fi
+    rm -f "${opencode_stdout}"
+    exit 65
+fi
+
 export MAC_ATTESTATION_KEY="${ATTESTATION_KEY}"
 export MAC_WORKER_AGENT_ID="${MAC_AGENT_ID}"
 export MAC_TASK_FILE="${MAC_TASK_FILE:-${MAC_TASK_WORKSPACE}/task.json}"

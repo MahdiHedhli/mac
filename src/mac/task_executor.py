@@ -92,6 +92,20 @@ from mac.openshell_runtime import (
     openshell_required_for_local_agent as _openshell_required_for_local_agent,
     truthy as _truthy,
 )
+from mac.review_phase_budget import (
+    EXIT_PROTOCOL_EXHAUSTION,
+    ReviewPhaseBudget,
+    ReviewPhaseTracker,
+    ReviewPhaseTelemetry,
+    build_forced_adjudication_instruction,
+    build_forced_finalization_instruction,
+    build_phase_telemetry,
+    build_protocol_exhaustion_evidence,
+    check_adjudication_artifact,
+    check_discovery_artifact,
+    classify_review_phase_result,
+    load_budget_from_env,
+)
 
 # ---------------------------------------------------------------------------
 # Small utilities (ported verbatim from the deploy heredoc)
@@ -2141,6 +2155,15 @@ def run_deterministic_review_verdict(task_workspace: Path, task: Dict[str, Any],
             manifest["independent_no_findings_reason"] = str(
                 independent.get("no_findings_reason") or ""
             ).strip()
+    # Embed phase telemetry from the review execution (injected via workspace file).
+    _review_telemetry_path = task_workspace / "review-phase-telemetry.json"
+    if _review_telemetry_path.is_file():
+        try:
+            _tel = json.loads(_review_telemetry_path.read_text(encoding="utf-8"))
+            if isinstance(_tel, list):
+                manifest["phase_telemetry"] = _tel
+        except Exception:
+            pass
     manifest["signature"] = _sign_verdict(attestation_key, manifest)
     manifest_path.write_text(
         json.dumps(manifest, indent=2, sort_keys=True) + "\n", encoding="utf-8"
@@ -4546,6 +4569,8 @@ def _run_executor(
     audit_task_id = review_context.get("task_id") if is_review else task_id
     assignment = _review_experiment_assignment(task) if is_review else {}
     blind_protocol_failed = False
+    # Phase telemetry list — populated by each review phase that runs.
+    _phase_telemetry: list = []
     if assignment.get("blind"):
         executor_evidence = task_workspace / "executor-evidence.json"
         legacy_withheld_evidence = (
@@ -4571,10 +4596,32 @@ def _run_executor(
             evidence_payload = executor_evidence.read_bytes()
             executor_evidence.unlink()
             evidence_hidden = True
+
+        # --- Phase budget: discovery ---
+        _discovery_budget = ReviewPhaseBudget.from_env(
+            phase="discovery",
+            runtime=str(os.environ.get("MAC_AGENT_ID", "")),
+            total_turns_env="MAC_TASK_MAX_ITERATIONS",
+            total_seconds_env="MAC_EXECUTOR_AGENT_TIMEOUT",
+        )
+        _discovery_tracker = ReviewPhaseTracker(_discovery_budget)
+        _discovery_tracker.start()
+        # For single-invocation paths (one agent process per phase), we use the
+        # time-based boundary.  Turn-based boundary is enforced by the forced-
+        # finalization instruction injected into the prompt before invocation.
+        _discovery_prompt = build_blind_review_discovery_prompt(task, task_workspace, assignment)
+        if _discovery_tracker.is_exploration_exhausted:
+            # Budget so small that exploration is immediately exhausted before
+            # we even start: prepend forced finalization instruction.
+            remaining = (_discovery_budget.effective_reserve_turns() or 0)
+            _discovery_prompt = (
+                build_forced_finalization_instruction(task_workspace, assignment, remaining)
+                + "\n\n" + _discovery_prompt
+            )
         try:
             discovery_result = _invoke_agent(
                 runner,
-                build_blind_review_discovery_prompt(task, task_workspace, assignment),
+                _discovery_prompt,
                 task_workspace,
                 str(audit_task_id) if audit_task_id else None,
                 {
@@ -4586,7 +4633,17 @@ def _run_executor(
         finally:
             if evidence_payload is not None:
                 executor_evidence.write_bytes(evidence_payload)
+        # Record one synthetic turn (the full agent invocation) so the tracker
+        # can assess whether forced finalization ran.
+        _discovery_tracker.consume_turn()
+        _discovery_tracker.record_artifact_check(check_discovery_artifact(task_workspace))
         discovery_duration_ms = (time.monotonic() - discovery_started) * 1000.0
+        _discovery_telemetry = build_phase_telemetry(
+            _discovery_tracker,
+            artifact_valid=check_discovery_artifact(task_workspace),
+            model_route=str(os.environ.get("MAC_TASK_MODEL", "")),
+        )
+        _phase_telemetry.append(_discovery_telemetry.to_dict())
         discovery_manifest = task_workspace / "mac-evidence.json"
         if discovery_manifest.exists():
             discovery_manifest.replace(
@@ -4599,6 +4656,8 @@ def _run_executor(
             duration_ms=discovery_duration_ms,
             evidence_hidden=evidence_hidden,
         )
+        # Embed phase telemetry in the protocol record.
+        protocol["phase_budget"] = _discovery_telemetry.to_dict()
         (task_workspace / "review-protocol.json").write_text(
             json.dumps(protocol, indent=2, sort_keys=True) + "\n",
             encoding="utf-8",
@@ -4610,8 +4669,20 @@ def _run_executor(
             protocol_compliant=protocol["protocol_compliant"],
             findings=protocol["independent_findings_count"],
             duration_ms=discovery_duration_ms,
+            forced_finalization=_discovery_telemetry.forced_finalization_triggered,
+            phase_outcome=_discovery_telemetry.outcome(),
         )
         blind_protocol_failed = not bool(protocol["protocol_compliant"])
+        # Protocol exhaustion: independent findings still absent after full budget.
+        if blind_protocol_failed and _discovery_telemetry.exhausted:
+            emit_telemetry(
+                "review_protocol_failed",
+                task_id=task_id,
+                level="warning",
+                phase="discovery",
+                protocol_compliant=False,
+                failure_reason="budget_exhaustion",
+            )
 
     if blind_protocol_failed:
         # The blind treatment is already invalid. Running adjudication would
@@ -4620,9 +4691,21 @@ def _run_executor(
         # as a semantic code rejection. Preserve the discovery output and make
         # the review attempt fail distinctly so reviewer selection can retry or
         # choose another eligible reviewer without re-executing the patch.
+        #
+        # If exhaustion (not merely a bad run) caused the failure, use the
+        # canonical EXIT_PROTOCOL_EXHAUSTION code so the worker can classify
+        # this as reviewer_protocol_failure without consulting mac-evidence.json.
+        _exhausted_rc = (
+            EXIT_PROTOCOL_EXHAUSTION
+            if (
+                "_discovery_telemetry" in dir()  # type: ignore[name-defined]
+                and _discovery_telemetry.exhausted  # type: ignore[name-defined]
+            )
+            else 65
+        )
         result = subprocess.CompletedProcess(
             getattr(discovery_result, "args", ["review_discovery"]),
-            65,
+            _exhausted_rc,
             getattr(discovery_result, "stdout", "") or "",
             "\n".join(
                 part
@@ -4641,13 +4724,49 @@ def _run_executor(
             protocol_compliant=False,
         )
     else:
+        # --- Phase budget: adjudication ---
+        _adjudication_budget = ReviewPhaseBudget.from_env(
+            phase="adjudication",
+            runtime=str(os.environ.get("MAC_AGENT_ID", "")),
+            total_turns_env="MAC_TASK_MAX_ITERATIONS",
+            total_seconds_env="MAC_EXECUTOR_AGENT_TIMEOUT",
+        )
+        _adjudication_tracker = ReviewPhaseTracker(_adjudication_budget)
+        _adjudication_tracker.start()
+        _adjudication_prompt = prompt
+        if _adjudication_tracker.is_exploration_exhausted and is_review:
+            remaining = (_adjudication_budget.effective_reserve_turns() or 0)
+            _adj_ctx = review_context if isinstance(review_context, dict) else {}
+            _adjudication_prompt = (
+                build_forced_adjudication_instruction(task_workspace, _adj_ctx, remaining)
+                + "\n\n" + prompt
+            )
         result = _invoke_agent(
             runner,
-            prompt,
+            _adjudication_prompt,
             task_workspace,
             str(audit_task_id) if audit_task_id else None,
             {"execution_kind": "review" if is_review else "task", "timeout": _agent_timeout(), "task": task},
         )
+        if is_review:
+            # Record one synthetic turn for the adjudication phase.
+            _adjudication_tracker.consume_turn()
+            _adjudication_tracker.record_artifact_check(check_adjudication_artifact(task_workspace))
+            _adjudication_telemetry = build_phase_telemetry(
+                _adjudication_tracker,
+                artifact_valid=check_adjudication_artifact(task_workspace),
+                model_route=str(os.environ.get("MAC_TASK_MODEL", "")),
+            )
+            _phase_telemetry.append(_adjudication_telemetry.to_dict())
+            if _adjudication_telemetry.exhausted:
+                emit_telemetry(
+                    "review_protocol_failed",
+                    task_id=task_id,
+                    level="warning",
+                    phase="adjudication",
+                    protocol_compliant=False,
+                    failure_reason="budget_exhaustion",
+                )
     emit_telemetry(
         "agent_completed",
         task_id=task_id,
@@ -4661,6 +4780,16 @@ def _run_executor(
         except Exception as exc:  # noqa: BLE001
             sys.stderr.write("git finalizer failed: %s\n" % exc)
     elif not blind_protocol_failed:
+        # Write phase telemetry to workspace so run_deterministic_review_verdict
+        # can embed it in the signed manifest.
+        if _phase_telemetry:
+            try:
+                (task_workspace / "review-phase-telemetry.json").write_text(
+                    json.dumps(_phase_telemetry, indent=2, sort_keys=True) + "\n",
+                    encoding="utf-8",
+                )
+            except Exception:  # noqa: BLE001
+                pass
         try:
             run_deterministic_review_verdict(task_workspace, task, review_context)
         except Exception as exc:  # noqa: BLE001
