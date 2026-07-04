@@ -3651,6 +3651,7 @@ class ControlPlane:
         state: Optional[str] = None,
         tenant_id: Optional[str] = None,
         *,
+        project: Optional[str] = None,
         limit: Optional[int] = None,
     ) -> List[Task]:
         # mac-5ayd: dispatch_once / claim_next used to pull EVERY open
@@ -3658,17 +3659,22 @@ class ControlPlane:
         # explicit ``limit`` from those hot paths so the working set
         # stays bounded; default None keeps full-list semantics for
         # admin / CLI listings.
-        limit_clause = ""
+        where: list = []
         params: list = []
         if state:
-            sql = "SELECT * FROM tasks WHERE state = ? ORDER BY priority DESC, created_at"
+            where.append("state = ?")
             params.append(_state_value(state))
+        if project is not None:
+            where.append("project = ?")
+            params.append(project)
+        if where:
+            sql = "SELECT * FROM tasks WHERE %s ORDER BY priority DESC, created_at" % " AND ".join(where)
         else:
             sql = "SELECT * FROM tasks ORDER BY priority DESC, created_at"
         if limit is not None:
-            limit_clause = " LIMIT ?"
+            sql += " LIMIT ?"
             params.append(int(max(1, limit)))
-        rows = self.store.query_all(sql + limit_clause, tuple(params))
+        rows = self.store.query_all(sql, tuple(params))
         tasks = [self._task_from_row(row) for row in rows]
         if tenant_id is not None:
             tasks = [task for task in tasks if self._task_tenant_id(task) == tenant_id]

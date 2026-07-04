@@ -78,3 +78,43 @@ def test_stats_endpoint_counts_by_state_and_filters_project():
     assert allstats.get("open") == 3
     scoped = client.get("/tasks/stats", params={"project": "alpha"}).json()
     assert scoped == {"open": 2}
+
+
+def test_list_tasks_filters_by_project_server_side():
+    """GET /tasks?project=X returns only tasks from that project (server-side filter)."""
+    client = _client()
+    _make(client, "mac task 1", project="mac")
+    _make(client, "mac task 2", project="mac")
+    _make(client, "other task", project="other")
+
+    resp = client.get("/tasks", params={"project": "mac"})
+    assert resp.status_code == 200
+    tasks = resp.json()
+    assert len(tasks) == 2
+    assert all(t["project"] == "mac" for t in tasks)
+
+
+def test_list_tasks_limit_caps_results():
+    """GET /tasks?limit=N returns at most N rows, server-side."""
+    client = _client()
+    for i in range(5):
+        _make(client, "task %d" % i, project="mac")
+
+    limited = client.get("/tasks", params={"project": "mac", "limit": 3})
+    assert limited.status_code == 200
+    assert len(limited.json()) <= 3
+
+
+def test_list_tasks_project_and_limit_compose():
+    """project and limit filters compose: at most limit rows from the given project."""
+    client = _client()
+    _make(client, "a1", project="alpha")
+    _make(client, "a2", project="alpha")
+    _make(client, "a3", project="alpha")
+    _make(client, "b1", project="beta")
+
+    resp = client.get("/tasks", params={"project": "alpha", "limit": 2})
+    assert resp.status_code == 200
+    tasks = resp.json()
+    assert len(tasks) <= 2
+    assert all(t["project"] == "alpha" for t in tasks)

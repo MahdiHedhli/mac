@@ -293,8 +293,11 @@ class RemoteDispatch:
         self,
         state: Optional[str] = None,
         tenant_id: Optional[str] = None,
+        *,
+        project: Optional[str] = None,
+        limit: Optional[int] = None,
     ) -> List[_Dictish]:
-        return _wrap_list(self._get("/tasks", state=state, tenant_id=tenant_id))
+        return _wrap_list(self._get("/tasks", state=state, tenant_id=tenant_id, project=project, limit=limit))
 
     def ready_tasks(
         self,

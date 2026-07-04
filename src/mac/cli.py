@@ -1184,9 +1184,8 @@ def cmd_task_create(args: argparse.Namespace) -> None:
 def cmd_task_list(args: argparse.Namespace) -> None:
     cp = _plane(args)
     project = _effective_read_project(args)
-    tasks = [task.to_dict() for task in cp.list_tasks(args.state)]
-    if project is not None:
-        tasks = [t for t in tasks if t.get("project") == project]
+    limit = getattr(args, "limit", None) or None
+    tasks = [task.to_dict() for task in cp.list_tasks(args.state, project=project, limit=limit)]
     _print(tasks)
 
 
@@ -3853,6 +3852,7 @@ def build_parser() -> argparse.ArgumentParser:
     list_tasks.add_argument("--state")
     list_tasks.add_argument("--project", help="filter to this project (default: the cwd's project)")
     list_tasks.add_argument("--all", action="store_true", help="every project (disable cwd scoping)")
+    list_tasks.add_argument("--limit", type=int, default=0, help="max results (0 = no limit)")
     _set(cmd_task_list, list_tasks)
 
     show = task.add_parser("show")
