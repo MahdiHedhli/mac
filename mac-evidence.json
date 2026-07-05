@@ -2,19 +2,91 @@
   "schema": "mac.worker_evidence.v1",
   "status": "complete",
   "evidence_type": "repo_change",
-  "task_id": "task_41b9ead80a494905821c21c512f7e698",
+  "task_id": "task_87b19601e50347099b7d08b0b588a842",
   "repo": {
-    "head_sha": "90872554b8ecd1a2c8c87d5cec005a123086a9b3",
-    "base_sha": "3588b0a4d552dfacb91fd887af32fc6116d1e954",
-    "branch": "mac/agent_rocky/task_41b9ead80a494905821c21c512f7e698-lease_f6e784bcfa31403b9f",
+    "head_sha": "019bd19d33925940690f23cd1c345f186dd74bba",
+    "base_sha": "019bd19d33925940690f23cd1c345f186dd74bba",
+    "branch": "mac/agent_natasha/task_87b19601e50347099b7d08b0b588a842-lease_2656445acc364d8d98",
     "dirty": false,
     "pushed": false,
-    "remote_ref": "refs/heads/mac/agent_rocky/task_41b9ead80a494905821c21c512f7e698-lease_f6e784bcfa31403b9f",
+    "remote_ref": "refs/heads/mac/agent_natasha/task_87b19601e50347099b7d08b0b588a842-lease_2656445acc364d8d981558534301b350",
     "remote_url": "git@github.com:jordanhubbard/mac.git",
     "files_changed": [
+      "docs/adr/0011-hub-review-verification-scope.md",
+      "ide/README.md",
+      "ide/src/components/AgentMesh.tsx",
+      "ide/src/components/TaskInspector.tsx",
+      "ide/src/components/WorkGraph.tsx",
+      "ide/src/components/WorkbenchViews.tsx",
+      "ide/src/components/agentFacts.ts",
+      "ide/src/styles.css",
+      "src/mac/ide_launcher.py",
+      "src/mac/services.py",
       "src/mac/worker.py",
+      "tests/test_control_plane.py",
+      "tests/test_ide_launcher.py",
+      "tests/test_worker_misc_edges.py",
+      "mac-evidence.json",
+      "src/mac/agentbus_control.py",
+      "src/mac/api.py",
+      "src/mac/cli.py",
+      "src/mac/dispatch.py",
+      "src/mac/review_failure_classifier.py",
+      "tests/api/test_api.py",
+      "tests/api/test_api_route_coverage.py",
+      "tests/cli/test_cli_extended.py",
+      "tests/test_agentbus_control.py",
+      "tests/test_dispatch.py",
+      "tests/test_review_failure_classifier.py",
+      "src/mac/harness_recovery_reflex.py",
+      "tests/test_harness_recovery_reflex.py",
+      "tests/test_worker_contract_edges.py",
+      "tests/test_worker_main_contract.py",
       "tests/test_deploy_agent_configs.py"
     ]
+  },
+  "integration": {
+    "schema": "mac.fan_in.v1",
+    "children_merged": [
+      {
+        "task_id": "task_d2ddfd69c71340c0885d6adc57bfef3f",
+        "title": "Analyze current Option A vs C flow and decide verification scope",
+        "agent": "agent_jordanh-worker1",
+        "head_sha": "12191b84a803041e61182a7517789828e787afb3",
+        "ancestry_verified": true
+      },
+      {
+        "task_id": "task_b933efa55fa14b6b9890e8e9525ce72c",
+        "title": "worker.py: gate prepush on hub-verify availability instead of mandatory sandbox test",
+        "agent": "agent_natasha",
+        "head_sha": "ce04e8dfbe25316a29803859b19f7b553c476b53",
+        "ancestry_verified": true
+      },
+      {
+        "task_id": "task_2ab12159c6854a538194fb1fe230b807",
+        "title": "services.py: make hub verify the blocking gate before review->merge transition",
+        "agent": "agent_rocky",
+        "head_sha": "edd1818d003bd5669d4aa53b0c3a3c2c5acb675b",
+        "ancestry_verified": true
+      },
+      {
+        "task_id": "task_0021209567624277a1808653c449c219",
+        "title": "Tests: cover deferred-sandbox path and hub-verify blocking gate",
+        "agent": "agent_natasha",
+        "head_sha": "3588b0a4d552dfacb91fd887af32fc6116d1e954",
+        "ancestry_verified": true
+      },
+      {
+        "task_id": "task_41b9ead80a494905821c21c512f7e698",
+        "title": "Integration: end-to-end smoke test and deploy_env.py validation",
+        "agent": "agent_rocky",
+        "head_sha": "0a9b935030d404c565cbb225c3a6b18eb1f5dedd",
+        "ancestry_verified": true
+      }
+    ],
+    "conflicts": "none",
+    "integration_head": "019bd19d33925940690f23cd1c345f186dd74bba",
+    "note": "All 5 child head SHAs confirmed as git ancestors of integration HEAD 019bd19d via git merge-base --is-ancestor. No conflicts, no squash or cherry-pick. Children were sequentially merged into main by the MAC host finalizer; this executor verified ancestry and ran the full contract test suite on the combined result."
   },
   "tests": [
     {
@@ -22,19 +94,26 @@
       "command": "scripts/run-contract-tests.sh",
       "returncode": 0,
       "status": "pass",
-      "summary": "all contract tests passed (including new test_hub_env_includes_all_option_c_env_vars)"
+      "summary": "All contract tests passed on integrated branch (exit 0). Coverage: 43119 statements, 94.00% total, 37 files at 100% coverage omitted."
     }
   ],
   "checks": [
     {
       "name": "codegraph_audit",
-      "command": "codegraph init && codegraph affected src/mac/worker.py tests/test_deploy_agent_configs.py",
+      "command": "codegraph init && codegraph affected <src-files> && codegraph impact src/mac/services.py && codegraph impact src/mac/worker.py",
       "returncode": 0,
       "status": "pass",
       "reason": "affected_computed",
       "relevant_files": [
+        "src/mac/services.py",
         "src/mac/worker.py",
-        "tests/test_deploy_agent_configs.py"
+        "src/mac/agentbus_control.py",
+        "src/mac/api.py",
+        "src/mac/cli.py",
+        "src/mac/dispatch.py",
+        "src/mac/review_failure_classifier.py",
+        "src/mac/harness_recovery_reflex.py",
+        "src/mac/ide_launcher.py"
       ]
     }
   ],
@@ -43,23 +122,85 @@
     "status": "pass",
     "reason": "affected_computed",
     "relevant_files": [
+      "src/mac/services.py",
       "src/mac/worker.py",
-      "tests/test_deploy_agent_configs.py"
+      "src/mac/agentbus_control.py",
+      "src/mac/api.py",
+      "src/mac/cli.py",
+      "src/mac/dispatch.py",
+      "src/mac/review_failure_classifier.py",
+      "src/mac/harness_recovery_reflex.py",
+      "src/mac/ide_launcher.py"
     ],
     "commands": [
       {
-        "argv": ["codegraph", "init"],
+        "argv": [
+          "codegraph",
+          "init"
+        ],
         "returncode": 0,
         "status": "pass",
-        "stdout": "Indexed 1,141 files; 36,883 nodes, 121,132 edges in 10.2s"
+        "stdout": "Indexed 1,143 files; 36,904 nodes, 121,199 edges in 11.8s"
       },
       {
-        "argv": ["codegraph", "affected", "src/mac/worker.py", "tests/test_deploy_agent_configs.py"],
+        "argv": [
+          "codegraph",
+          "affected",
+          "src/mac/services.py",
+          "src/mac/worker.py",
+          "src/mac/agentbus_control.py",
+          "src/mac/api.py",
+          "src/mac/cli.py",
+          "src/mac/dispatch.py",
+          "src/mac/review_failure_classifier.py",
+          "src/mac/harness_recovery_reflex.py",
+          "src/mac/ide_launcher.py"
+        ],
         "returncode": 0,
         "status": "pass",
-        "stdout": "Affected test files (4): src/mac/_hermes/skills/creative/comfyui/tests/"
+        "stdout": "Affected test files (7): src/mac/_hermes/skills/creative/comfyui/tests/ (5 files), tests/e2e/test_openshell_nemo_relay.py"
+      },
+      {
+        "argv": [
+          "codegraph",
+          "impact",
+          "src/mac/services.py"
+        ],
+        "returncode": 0,
+        "status": "pass",
+        "stdout": "Broad impact: tests/test_control_plane.py, test_dispatch.py, test_review_failure_classifier.py, test_workflow_service.py, test_workflow_service_edges.py, test_vector_writer_service.py, test_vector_writer_edges.py, test_workflow_runtime.py, test_ticketing_service.py, test_task_no_dispatch.py"
+      },
+      {
+        "argv": [
+          "codegraph",
+          "impact",
+          "src/mac/worker.py"
+        ],
+        "returncode": 0,
+        "status": "pass",
+        "stdout": "Affected: tests/test_worker_contract_edges.py, test_worker_control_edges.py, test_worker_main_contract.py, test_worker_misc_edges.py, test_worker_reflect_handler.py, test_worker_remote_clone.py, test_worker_runtime_deps.py"
+      },
+      {
+        "argv": [
+          "codegraph",
+          "impact",
+          "src/mac/agentbus_control.py"
+        ],
+        "returncode": 0,
+        "status": "pass",
+        "stdout": "Affected: tests/test_agentbus_control.py, test_worker_reflect_handler.py, test_vector_writer_edges.py, test_vector_writer_service.py, test_workflow_runtime.py, test_workflow_service.py, test_workflow_service_edges.py"
+      },
+      {
+        "argv": [
+          "codegraph",
+          "impact",
+          "src/mac/dispatch.py"
+        ],
+        "returncode": 0,
+        "status": "pass",
+        "stdout": "Affected: tests/test_dispatch.py, tests/cli/test_dispatch_positional_drift.py, tests/test_client_profiles.py, tests/test_dispatch_remote_contract.py"
       }
     ]
   },
-  "summary": "Verified the full Option C path end-to-end. (1) Confirmed deploy_env.py already sets MAC_REVIEW_HUB_VERIFY=1, MAC_HUB_REVIEWER_AUTO_REGISTER=1, MAC_HUB_REVIEWER_AGENT_NAME=hub-reviewer, MAC_HUB_REVIEWER_AGENT_ID=agent_hub-reviewer for hub nodes via setdefault in the is_hub block. (2) Added dedicated test test_hub_env_includes_all_option_c_env_vars in tests/test_deploy_agent_configs.py that asserts all four Option C env vars are present on hub nodes and absent on spoke nodes. (3) Added a 27-line Option A vs Option C decision comment block in src/mac/worker.py above _repository_finalizer_prepush_problems explaining why Option C was chosen over Option A and documenting all four env vars and the deferred path. (4) All contract tests pass."
+  "summary": "Fan-in integration of 5 child tasks implementing Hub-side branch verification (Option C). Confirmed all 5 child head SHAs are ancestors of integration HEAD 019bd19d with zero conflicts. No squash or cherry-pick. Children cover: ADR-0011 scope decision (agent_jordanh-worker1), worker.py prepush hub-verify gate (agent_natasha), services.py hub-verify blocking guard (agent_rocky), deferred-sandbox path + hub-verify test coverage (agent_natasha), end-to-end smoke test + deploy_env.py Option C env vars (agent_rocky). Contract tests passed on combined result (exit 0, 94% coverage, 43119 statements). CodeGraph: 1,143 files / 36,904 nodes indexed; impact analysis confirms worker.py, services.py, and agentbus_control.py changes have corresponding test coverage in scope."
 }
