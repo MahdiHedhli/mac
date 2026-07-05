@@ -14,7 +14,19 @@ registration. The snapshot shape::
     {"os": "linux", "arch": "aarch64", "cpu_count": 20, "memory_mb": 122000,
      "accelerator": "cuda",                       # cuda | metal | none
      "gpu": {"accelerator": "cuda", "name": "NVIDIA GB10", "vram_mb": 122000,
-             "shared": True, "count": 1}}
+             "shared": True, "count": 1, "index": 0},
+     "gpus": [
+         {"index": 0, "accelerator": "cuda", "name": "NVIDIA GB10",
+          "vram_mb": 122000, "shared": True}
+     ]}
+
+``gpu`` is the backward-compatible summary dict that existing consumers read
+(``gpu.name``, ``gpu.vram_mb``, ``gpu.count``, ``gpu.shared``). It always
+reflects the first GPU's identity with the aggregate count.
+
+``gpus`` is the canonical per-device list — one entry per physical GPU with a
+stable ``index`` that matches the nvidia-smi device ordinal. Consumers that
+need per-GPU detail (e.g. heterogeneous multi-GPU hosts) should prefer ``gpus``.
 
 Unified-memory GPUs (GB10, Apple Silicon) share system memory; they are
 reported with ``shared=True`` and ``vram_mb`` set to the total system memory so
@@ -25,7 +37,7 @@ from __future__ import annotations
 import os
 import platform
 import subprocess
-from typing import Any, Dict, Optional
+from typing import Any, Dict, List, Optional
 
 SCHEMA = "mac.hardware.v1"
 
@@ -69,6 +81,47 @@ def _is_unified_memory_gpu(name: str) -> bool:
     return any(s.upper() in name_upper for s in _UNIFIED_MEMORY_SUBSTRINGS)
 
 
+def _parse_gpu_row(index: int, row: str, system_memory_mb: int) -> Optional[Dict[str, Any]]:
+    """Parse a single CSV row from nvidia-smi into a per-GPU record.
+
+    Row format (from --query-gpu=memory.total,name --format=csv,noheader,nounits):
+        ``<mem_field>, <name>``
+
+    Returns a dict with: index, accelerator, name, vram_mb, and (when True)
+    shared=True. Returns None when the row cannot be parsed.
+    """
+    comma_idx = row.find(",")
+    if comma_idx == -1:
+        return None
+    mem_field = row[:comma_idx].strip()
+    name = row[comma_idx + 1:].strip()
+    if not name:
+        name = "NVIDIA GPU"
+
+    unified = _is_unified_memory_gpu(name)
+    vram_mb: int
+    if unified or mem_field.upper() in ("[N/A]", "N/A", ""):
+        # Shared unified memory: report system RAM as vram_mb and flag shared.
+        vram_mb = system_memory_mb
+        shared = True
+    else:
+        try:
+            vram_mb = int(float(mem_field))
+        except ValueError:
+            vram_mb = 0
+        shared = False
+
+    record: Dict[str, Any] = {
+        "index": index,
+        "accelerator": "cuda",
+        "name": name,
+        "vram_mb": vram_mb,
+    }
+    if shared:
+        record["shared"] = True
+    return record
+
+
 def detect_nvidia() -> Optional[Dict[str, Any]]:
     """CUDA GPU via nvidia-smi.  Queries all GPUs in one call.
 
@@ -78,6 +131,23 @@ def detect_nvidia() -> Optional[Dict[str, Any]]:
     Unified-memory parts (e.g. GB10) report ``[N/A]`` for ``memory.total``; we
     mark them with ``shared=True`` and use system memory for ``vram_mb`` so the
     hub has a meaningful capacity figure.
+
+    Returns a backward-compatible summary dict that also carries a ``gpus``
+    list of per-device records (one per physical GPU, each with a stable
+    ``index`` matching the nvidia-smi device ordinal)::
+
+        {
+            "accelerator": "cuda",
+            "name": "NVIDIA RTX PRO 6000 Blackwell",   # from index-0 GPU
+            "vram_mb": 98304,                           # from index-0 GPU
+            "count": 2,                                 # total GPU count
+            "index": 0,                                 # index-0 device
+            # "shared": True,  -- only present for unified-memory hosts
+            "gpus": [
+                {"index": 0, "accelerator": "cuda", "name": "...", "vram_mb": ...},
+                {"index": 1, "accelerator": "cuda", "name": "...", "vram_mb": ...},
+            ]
+        }
     """
     out = _run([
         "nvidia-smi",
@@ -88,50 +158,62 @@ def detect_nvidia() -> Optional[Dict[str, Any]]:
     if not rows:
         return None
 
-    # Parse first row to determine GPU type; all rows should be the same GPU
-    # family for a homogeneous host, but count is always total rows.
-    first = rows[0]
-    # memory.total is the first field; name is everything after the first comma
-    comma_idx = first.find(",")
-    if comma_idx == -1:
+    # Resolve system memory once (needed for unified-memory GPUs).
+    sys_mem = _memory_mb()
+
+    # Parse all rows into per-GPU records.
+    gpu_list: List[Dict[str, Any]] = []
+    for idx, row in enumerate(rows):
+        record = _parse_gpu_row(idx, row, sys_mem)
+        if record is not None:
+            gpu_list.append(record)
+
+    if not gpu_list:
         return None
-    mem_field = first[:comma_idx].strip()
-    name = first[comma_idx + 1:].strip()
 
-    if not name:
-        name = "NVIDIA GPU"
-
-    # Determine VRAM.  Unified-memory GPUs report "[N/A]" for memory.total.
-    unified = _is_unified_memory_gpu(name)
-    vram_mb: int
-    if unified or mem_field.upper() in ("[N/A]", "N/A", ""):
-        # Shared unified memory: report system RAM as vram_mb and flag shared.
-        vram_mb = _memory_mb()
-        shared = True
-    else:
-        try:
-            vram_mb = int(float(mem_field))
-        except ValueError:
-            vram_mb = 0
-        shared = False
-
+    # Build the backward-compatible summary from the first GPU.
+    first = gpu_list[0]
     result: Dict[str, Any] = {
         "accelerator": "cuda",
-        "name": name,
-        "vram_mb": vram_mb,
-        "count": len(rows),
+        "name": first["name"],
+        "vram_mb": first["vram_mb"],
+        "count": len(gpu_list),
+        "index": 0,
+        "gpus": gpu_list,
     }
-    if shared:
+    if first.get("shared"):
         result["shared"] = True
     return result
 
 
 def detect_apple_metal() -> Optional[Dict[str, Any]]:
-    """Apple Silicon integrated GPU (Metal). Present on every arm64 Mac."""
+    """Apple Silicon integrated GPU (Metal). Present on every arm64 Mac.
+
+    Apple Silicon uses unified memory shared with the CPU. We report
+    ``vram_mb`` as the total system memory (``shared=True``) so the hub has
+    a meaningful capacity figure, matching the convention for NVIDIA
+    unified-memory parts.
+    """
     if platform.system() != "Darwin" or platform.machine() != "arm64":
         return None
     chip = _run(["sysctl", "-n", "machdep.cpu.brand_string"]) or "Apple Silicon"
-    return {"accelerator": "metal", "name": chip, "vram_mb": 0, "count": 1}
+    sys_mem = _memory_mb()
+    gpu_record: Dict[str, Any] = {
+        "index": 0,
+        "accelerator": "metal",
+        "name": chip,
+        "vram_mb": sys_mem,
+        "shared": True,
+    }
+    return {
+        "accelerator": "metal",
+        "name": chip,
+        "vram_mb": sys_mem,
+        "shared": True,
+        "count": 1,
+        "index": 0,
+        "gpus": [gpu_record],
+    }
 
 
 def detect_hardware() -> Dict[str, Any]:
