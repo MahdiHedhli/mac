@@ -131,6 +131,12 @@ from mac.agentbus_service import AgentBusService
 from mac.deploy_service import DeployService
 from mac.codegraph_audit import codegraph_audit_manifest_problems
 from mac import evidence_blobs
+from mac.evidence_reuse_provenance import (
+    EVIDENCE_REUSE_HISTORY_EVENT,
+    EVIDENCE_REUSE_PROVENANCE_KEY,
+    build_evidence_reuse_provenance,
+    normalize_evidence_reuse_metadata,
+)
 from mac.evidence_validators import rejected_verdict_feedback_problems, validate_evidence_type
 from mac.eval_service import EvalService
 from mac.fleet_learning import (
@@ -6756,7 +6762,7 @@ class ControlPlane:
             artifacts or [],
             now,
         )
-        metadata_obj = dict(ensure_json_object(metadata))
+        metadata_obj = normalize_evidence_reuse_metadata(ensure_json_object(metadata))
         metadata_obj.pop("durable_artifacts", None)
         if stored_artifacts:
             metadata_obj["durable_artifacts"] = {
@@ -6830,6 +6836,68 @@ class ControlPlane:
         evidence = self.get_evidence(evidence_id)
         self._capture_runtime_delta_from_evidence(evidence, task)
         return evidence
+
+    def record_evidence_reuse_decision(
+        self,
+        task_id: str,
+        reused_evidence_id: str,
+        *,
+        actor: str,
+        classifier_result: Mapping[str, Any],
+        verifier_result: Any,
+        next_action: str,
+        original_attempt: Optional[int] = None,
+        invariant_failure_reasons: Optional[List[str]] = None,
+    ) -> JsonDict:
+        """Persist a queryable task-history record for an evidence reuse decision."""
+
+        task = self.get_task(task_id)
+        evidence = self.get_evidence(reused_evidence_id)
+        if evidence.task_id != task.id:
+            raise ValidationError("reused evidence must belong to task")
+        verification = evidence.metadata.get("verification")
+        if not isinstance(verification, dict):
+            raise ValidationError("reused evidence metadata lacks verification manifest")
+        repo = verification.get("repo")
+        if not isinstance(repo, dict):
+            raise ValidationError("reused evidence verification lacks repo anchor")
+        attempt = original_attempt
+        if attempt is None:
+            for candidate in (
+                evidence.metadata.get("attempt_count"),
+                verification.get("attempt_count"),
+                verification.get("attempt"),
+                task.attempt_count,
+            ):
+                if candidate is not None:
+                    try:
+                        attempt = int(candidate)
+                    except (TypeError, ValueError):
+                        raise ValidationError(
+                            "reused evidence attempt must be an integer"
+                        )
+                    break
+        provenance = build_evidence_reuse_provenance(
+            reused_evidence_id=evidence.id,
+            original_executor_id=evidence.created_by,
+            original_attempt=int(attempt if attempt is not None else task.attempt_count),
+            remote_ref=str(repo.get("remote_ref") or "").strip(),
+            head_sha=str(repo.get("head_sha") or "").strip(),
+            remote_url=str(repo.get("remote_url") or "").strip() or None,
+            classifier_result=classifier_result,
+            verifier_result=verifier_result,
+            invariant_failure_reasons=invariant_failure_reasons,
+            next_action=next_action,
+        )
+        self._record_history(
+            task.id,
+            EVIDENCE_REUSE_HISTORY_EVENT,
+            actor,
+            None,
+            None,
+            {EVIDENCE_REUSE_PROVENANCE_KEY: provenance},
+        )
+        return provenance
 
     def _prepare_evidence_artifacts(
         self,
