@@ -69,6 +69,55 @@ def test_repository_ref_reconciler_follows_app_lifecycle(monkeypatch):
     assert reconciler.status()["thread_alive"] is False
 
 
+def test_openshell_policy_api_schemas_validate_and_omit_yaml_by_default():
+    client = TestClient(create_app(control_plane=ControlPlane.in_memory(), auth_tokens={}))
+    policy_text = "version: 1\nnetwork_policies: {}\nfilesystem_policy: {}\n"
+
+    validation = client.post(
+        "/openshell/policies/validate",
+        json={"policy_text": policy_text},
+    ).json()
+    assert validation["schema"] == "mac.openshell.policy.validation.v1"
+    assert validation["valid"] is True
+    assert validation["checksum"].startswith("sha256:")
+    assert "policy_text" not in validation
+
+    created = client.post(
+        "/openshell/policies",
+        json={"name": "api-policy", "policy_text": policy_text, "created_by": "operator"},
+    ).json()
+    assert created["schema"] == "mac.openshell.policy.transition.v1"
+    assert created["action"] == "created"
+    assert "policy_text" not in created["policy"]
+
+    listed = client.get("/openshell/policies").json()
+    assert listed[0]["schema"] == "mac.openshell.policy.summary.v1"
+    assert listed[0]["yaml_included"] is False
+    assert "policy_text" not in listed[0]
+
+    detail = client.get(
+        "/openshell/policies/%s" % created["id"],
+        params={"include_yaml": False},
+    ).json()
+    assert detail["schema"] == "mac.openshell.policy.detail.v1"
+    assert "policy_text" not in detail
+    with_yaml = client.get(
+        "/openshell/policies/%s" % created["id"],
+        params={"include_yaml": True},
+    ).json()
+    assert with_yaml["policy_text"] == policy_text.strip()
+
+    versions = client.get("/openshell/policies/%s/versions" % created["id"]).json()
+    assert versions[0]["schema"] == "mac.openshell.policy.version.summary.v1"
+    assert "policy_text" not in versions[0]
+    version_detail = client.get(
+        "/openshell/policies/%s/versions/1" % created["id"],
+        params={"include_yaml": True},
+    ).json()
+    assert version_detail["schema"] == "mac.openshell.policy.version.detail.v1"
+    assert version_detail["policy_text"] == policy_text.strip()
+
+
 def test_task_ledger_audit_route_is_static_and_covers_every_task():
     cp = ControlPlane.in_memory()
     first = cp.create_task("first audit task", project="demo")

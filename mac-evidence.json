@@ -2,32 +2,102 @@
   "schema": "mac.worker_evidence.v1",
   "status": "complete",
   "evidence_type": "repo_change",
-  "task_id": "task_39f18474296b45b89c63457343f7f1ba",
-  "files_changed": [
-    "tests/test_scientific_optimizer.py"
-  ],
-  "summary": "Added deterministic sampling bucket harness to tests/test_scientific_optimizer.py. Added _stable_point to the module import list, a _bucket_cases() helper that uses production _stable_point to identify task keys outside the 0.01 exploration bucket and inside it (with treatment and control arm selection), plus two new tests: test_sampling_bucket_harness_documents_thresholds (asserts bucket thresholds 0.0/0.01 and arm threshold 0.5 explicitly) and test_sampling_bucket_harness_drives_prepare_task_assignment (calls prepare_task_assignment with pre-verified keys and confirms assignment.arm and assignment.policy_id). No production seam was introduced.",
-  "tests": {
-    "command": ".venv/bin/pytest tests/test_scientific_optimizer.py -v --tb=short",
-    "status": "passed",
-    "note": "29 passed, 1 pre-existing failure (test_optimizer_api_and_cli_expose_durable_policy_crud: 403 auth env issue, present on base branch before this change)",
-    "new_tests_passed": [
-      "test_sampling_bucket_harness_documents_thresholds",
-      "test_sampling_bucket_harness_drives_prepare_task_assignment"
+  "task_id": "task_bf378505895740f59ab5368c3bff429a",
+  "completed_at": "2026-07-07T22:12:23Z",
+  "summary": "Implemented versioned OpenShell policy summary/detail/version/transition response contracts, a shared bounded YAML validation core, API/service/dispatch entry points for validation and immutable version details, and focused tests for schema shape, default YAML omission, diagnostics, metadata, checksum, and redaction behavior.",
+  "repo": {
+    "head_sha": "78b6b32ccc38db4719de07d4d4f9a644c771244d",
+    "branch": "master",
+    "dirty": true,
+    "pushed": false,
+    "publication_owner": "deterministic_host_finalizer",
+    "files_changed": [
+      "mac-evidence.json",
+      "src/mac/api.py",
+      "src/mac/dispatch.py",
+      "src/mac/openshell_service.py",
+      "src/mac/services.py",
+      "tests/api/test_api.py",
+      "tests/api/test_api_route_coverage.py",
+      "tests/test_openshell_management.py"
     ]
   },
+  "tests": [
+    {
+      "command": ".venv/bin/pytest tests/cli/test_mac_cli.py::test_mac_cli_openshell_reconcile_apply_preserves_resources tests/test_openshell_management.py tests/api/test_api.py::test_openshell_policy_api_schemas_validate_and_omit_yaml_by_default",
+      "status": "passed",
+      "summary": "6 passed, 1 warning"
+    },
+    {
+      "command": "scripts/run-contract-tests.sh",
+      "status": "passed",
+      "summary": "5407 passed, 21 skipped, 5 warnings in 396.67s; coverage safety passed with statements 44297/47364 (93.52%, floor 90.00%) and branches 12582/14772 (85.17%, floor 80.00%)"
+    }
+  ],
+  "checks": [
+    {
+      "command": "git diff --check",
+      "status": "passed"
+    },
+    {
+      "command": "python3 -m py_compile src/mac/openshell_service.py src/mac/api.py src/mac/services.py src/mac/dispatch.py tests/test_openshell_management.py tests/api/test_api.py tests/api/test_api_route_coverage.py",
+      "status": "passed"
+    },
+    {
+      "command": "git status --short",
+      "status": "passed",
+      "summary": "Only the eight intended tracked files are modified, including this evidence file; no ordinary untracked files are present."
+    }
+  ],
   "codegraph": {
     "status": "passed",
     "commands": [
-      "codegraph init",
-      "codegraph affected tests/test_scientific_optimizer.py",
-      "codegraph impact tests/test_scientific_optimizer.py"
+      "codegraph init .",
+      "codegraph sync .",
+      "codegraph affected src/mac/api.py src/mac/dispatch.py src/mac/openshell_service.py src/mac/services.py",
+      "codegraph impact validate_policy_yaml -d 2 --json",
+      "codegraph callers validate_policy_yaml --json --limit 50",
+      "codegraph callees validate_policy_yaml --json --limit 50",
+      "codegraph impact policy_response -d 2 --json",
+      "codegraph callers policy_response --json --limit 50",
+      "codegraph callees policy_response --json --limit 50",
+      "codegraph impact policy_version_response -d 2 --json",
+      "codegraph callers policy_version_response --json --limit 50",
+      "codegraph callees policy_version_response --json --limit 50",
+      "codegraph impact policy_transition_response -d 2 --json",
+      "codegraph callers policy_transition_response --json --limit 50",
+      "codegraph callees policy_transition_response --json --limit 50",
+      "codegraph impact validate_policy -d 2 --json",
+      "codegraph callers validate_policy --json --limit 50",
+      "codegraph callees validate_policy --json --limit 50",
+      "codegraph impact get_version -d 2 --json",
+      "codegraph callers get_version --json --limit 50",
+      "codegraph callees get_version --json --limit 50",
+      "codegraph impact validate_openshell_policy -d 2 --json",
+      "codegraph callers validate_openshell_policy --json --limit 50",
+      "codegraph callees validate_openshell_policy --json --limit 50",
+      "codegraph impact get_openshell_policy_version -d 2 --json",
+      "codegraph callers get_openshell_policy_version --json --limit 50",
+      "codegraph callees get_openshell_policy_version --json --limit 50"
     ],
-    "affected": "No test files affected by the changed files.",
-    "impact": "Impact scoped to tests/test_scientific_optimizer.py only (1 affected symbol). No production code changed.",
-    "note": "Change is test-only; codegraph confirms no production code paths affected."
+    "affected": "Affected test files reported: ide/tests/workbench-project-tree.spec.ts, src/mac/_hermes/skills/creative/comfyui/tests/conftest.py, src/mac/_hermes/skills/creative/comfyui/tests/test_check_deps.py, src/mac/_hermes/skills/creative/comfyui/tests/test_cloud_integration.py, src/mac/_hermes/skills/creative/comfyui/tests/test_common.py, src/mac/_hermes/skills/creative/comfyui/tests/test_extract_schema.py, src/mac/_hermes/skills/creative/comfyui/tests/test_run_workflow.py, tests/e2e/test_openshell_nemo_relay.py.",
+    "impact_summary": [
+      "validate_policy_yaml reaches parse_policy_metadata, create/update policy validation, OpenShellService.validate_policy, ControlPlane.validate_openshell_policy, and focused OpenShell tests; callees are checksum, metadata extraction, and filesystem/landlock/process/network validators.",
+      "policy_response is consumed by dashboard state, list/detail routes, transition responses, agent status, CLI show/list paths, and focused tests; it has no CodeGraph callees.",
+      "policy_version_response is consumed by dashboard state, version list/detail routes, CLI versions path, and focused tests; it has no CodeGraph callees.",
+      "policy_transition_response is consumed by create/update/delete routes and CLI paths and calls policy_response for the nested summary.",
+      "OpenShellService.validate_policy is called by ControlPlane.validate_openshell_policy and calls validate_policy_yaml.",
+      "OpenShellService.get_version is called by ControlPlane.get_openshell_policy_version and calls get_policy, store.query_one, _version_from_row, and NotFoundError.",
+      "Route-level validate_openshell_policy flows from POST /openshell/policies/validate to the service method and dispatch _post path.",
+      "Route-level get_openshell_policy_version flows from GET /openshell/policies/{policy_id}/versions/{version_ref} to the service method, dispatch _get path, _Dictish, and policy_version_response."
+    ]
   },
   "verification": {
-    "approach": "test-only change; _bucket_cases() helper uses production _stable_point to compute deterministic bucket membership; thresholds documented via sentinel assertions; end-to-end prepare_task_assignment verified for outside-bucket (no assignment), treatment-arm (assignment.arm==treatment), and control-arm (assignment.arm==control) cases"
+    "environment_delta": null,
+    "notes": [
+      "Summary/list policy DTOs omit policy_text by default; detail and version DTOs include YAML only when requested.",
+      "Validation diagnostics are bounded and path-based and do not echo YAML content or credential-like values.",
+      "No git fetch, rebase, commit, push, or PR was performed by the agent, per the current executor policy; the host finalizer owns canonical publication."
+    ]
   }
 }

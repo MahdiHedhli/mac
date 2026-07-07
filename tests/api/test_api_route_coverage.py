@@ -1165,6 +1165,7 @@ def _path_for(method: str, path_template: str, ctx: Mapping[str, Any]) -> str:
         "thread_id": ctx["thread_id"],
         "workflow_id": ctx["workflow_id"],
         "workflow_id_or_slug": ctx["workflow_id"],
+        "version_ref": "1",
     }
     for param, ctx_key in special.get((method, path_template), {}).items():
         values[param] = ctx[ctx_key]
@@ -1549,6 +1550,9 @@ edges:
             "description": "case OpenShell policy",
             "policy_text": "version: 1\nnetwork_policies: {}\n",
             "created_by": "operator",
+        },
+        ("POST", "/openshell/policies/validate"): {
+            "policy_text": "version: 1\nnetwork_policies: {}\n",
         },
         ("PUT", "/openshell/policies/{policy_id}"): {
             "description": "updated route OpenShell policy",
@@ -1970,7 +1974,7 @@ def test_every_mac_api_route_has_a_realistic_e2e_request(monkeypatch, tmp_path):
     monkeypatch.setattr(vector_writer_service, "VectorWriterService", FakeVectorWriter)
 
     cp = ControlPlane.in_memory()
-    app = create_app(control_plane=cp)
+    app = create_app(control_plane=cp, auth_tokens={})
     app.state.workflow_plan_model = lambda request: {
         "plan_id": "plan_route_preview",
         "goal": request.get("goal"),

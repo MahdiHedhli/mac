@@ -5363,6 +5363,12 @@ class ControlPlane:
     def list_openshell_policy_versions(self, *args: Any, **kwargs: Any) -> Any:
         return self.openshell.versions(*args, **kwargs)
 
+    def get_openshell_policy_version(self, *args: Any, **kwargs: Any) -> Any:
+        return self.openshell.get_version(*args, **kwargs)
+
+    def validate_openshell_policy(self, *args: Any, **kwargs: Any) -> JsonDict:
+        return self.openshell.validate_policy(*args, **kwargs)
+
     def assign_openshell_policy(self, *args: Any, **kwargs: Any) -> Any:
         return self.openshell.assign_policy(*args, **kwargs)
 

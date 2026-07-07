@@ -48,6 +48,11 @@ from mac.hermes_config_surface import (
 )
 from mac.hermes_startup import build_hermes_startup_report
 from mac.models import AmbiguousIdError, AuthorizationError, MACError, NotFoundError, ValidationError, utcnow
+from mac.openshell_service import (
+    policy_response,
+    policy_transition_response,
+    policy_version_response,
+)
 from mac.relay_observability import create_agent_scope as _relay_agent_scope
 from mac.relay_observability import flush as _relay_flush
 from mac.backlog_groomer import BacklogGroomer, BacklogGroomerConfig
@@ -865,6 +870,10 @@ class OpenShellPolicyUpdate(BaseModel):
     description: Optional[str] = None
     metadata: Optional[Dict[str, Any]] = None
     updated_by: str = "human"
+
+
+class OpenShellPolicyValidate(BaseModel):
+    policy_text: str
 
 
 class OpenShellPolicyRender(BaseModel):
@@ -2689,7 +2698,7 @@ def _dashboard_state(
         for observation in cp.list_integration_observations(limit=120)
     ]
     openshell_policies = [
-        policy.to_dict()
+        policy_response(policy, include_yaml=False, detail=False)
         for policy in cp.list_openshell_policies(include_deleted=True)
     ]
     openshell_assignments = [
@@ -2697,7 +2706,7 @@ def _dashboard_state(
         for assignment in cp.list_openshell_policy_assignments(active_only=False)
     ]
     openshell_policy_versions = [
-        version.to_dict()
+        policy_version_response(version, include_yaml=False)
         for policy in openshell_policies
         for version in cp.list_openshell_policy_versions(policy["id"])
     ]
@@ -5500,20 +5509,31 @@ def create_app(
         principal: TokenPrincipal = Depends(_get_principal),
     ) -> Dict[str, Any]:
         principal.require_global_fleet()
-        return cp.create_openshell_policy(**_data(body)).to_dict()
+        policy = cp.create_openshell_policy(**_data(body))
+        return policy_transition_response("created", policy, include_yaml=False)
 
     @app.get("/openshell/policies")
     def list_openshell_policies(
         include_deleted: bool = Query(default=False),
+        include_yaml: bool = Query(default=False),
     ) -> List[Dict[str, Any]]:
         return [
-            policy.to_dict()
+            policy_response(policy, include_yaml=include_yaml, detail=False)
             for policy in cp.list_openshell_policies(include_deleted=include_deleted)
         ]
 
+    @app.post("/openshell/policies/validate")
+    def validate_openshell_policy(body: OpenShellPolicyValidate) -> Dict[str, Any]:
+        return cp.validate_openshell_policy(body.policy_text)
+
     @app.get("/openshell/policies/{policy_id}")
-    def get_openshell_policy(policy_id: str) -> Dict[str, Any]:
-        return cp.get_openshell_policy(policy_id, include_deleted=True).to_dict()
+    def get_openshell_policy(
+        policy_id: str,
+        include_deleted: bool = Query(default=True),
+        include_yaml: bool = Query(default=True),
+    ) -> Dict[str, Any]:
+        policy = cp.get_openshell_policy(policy_id, include_deleted=include_deleted)
+        return policy_response(policy, include_yaml=include_yaml, detail=True)
 
     @app.put("/openshell/policies/{policy_id}")
     def update_openshell_policy(
@@ -5522,7 +5542,8 @@ def create_app(
         principal: TokenPrincipal = Depends(_get_principal),
     ) -> Dict[str, Any]:
         principal.require_global_fleet()
-        return cp.update_openshell_policy(policy_id, **_data(body)).to_dict()
+        policy = cp.update_openshell_policy(policy_id, **_data(body))
+        return policy_transition_response("updated", policy, include_yaml=False)
 
     @app.delete("/openshell/policies/{policy_id}")
     def delete_openshell_policy(
@@ -5531,14 +5552,27 @@ def create_app(
         principal: TokenPrincipal = Depends(_get_principal),
     ) -> Dict[str, Any]:
         principal.require_global_fleet()
-        return cp.delete_openshell_policy(policy_id, actor=actor).to_dict()
+        policy = cp.delete_openshell_policy(policy_id, actor=actor)
+        return policy_transition_response("deleted", policy, include_yaml=False)
 
     @app.get("/openshell/policies/{policy_id}/versions")
-    def list_openshell_policy_versions(policy_id: str) -> List[Dict[str, Any]]:
+    def list_openshell_policy_versions(
+        policy_id: str,
+        include_yaml: bool = Query(default=False),
+    ) -> List[Dict[str, Any]]:
         return [
-            version.to_dict()
+            policy_version_response(version, include_yaml=include_yaml)
             for version in cp.list_openshell_policy_versions(policy_id)
         ]
+
+    @app.get("/openshell/policies/{policy_id}/versions/{version_ref}")
+    def get_openshell_policy_version(
+        policy_id: str,
+        version_ref: str,
+        include_yaml: bool = Query(default=True),
+    ) -> Dict[str, Any]:
+        version = cp.get_openshell_policy_version(policy_id, version_ref)
+        return policy_version_response(version, include_yaml=include_yaml)
 
     @app.post("/openshell/policies/{policy_id}/render")
     def render_openshell_policy(

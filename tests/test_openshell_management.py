@@ -1,6 +1,13 @@
 from __future__ import annotations
 
 from mac.openshell_collector import normalize_openshell_event
+from mac.openshell_service import (
+    MAX_POLICY_YAML_BYTES,
+    policy_response,
+    policy_transition_response,
+    policy_version_response,
+    validate_policy_yaml,
+)
 from mac.openshell_supervisor import build_supervisor_argv
 from mac.services import ControlPlane
 
@@ -33,6 +40,16 @@ def test_openshell_policy_crud_versions_assignment_and_status():
     assert policy.version == 1
     assert policy.checksum.startswith("sha256:")
     assert policy.parsed_metadata["network_policy_names"] == ["mac_hub"]
+    summary = policy_response(policy)
+    assert summary["schema"] == "mac.openshell.policy.summary.v1"
+    assert summary["yaml_included"] is False
+    assert "policy_text" not in summary
+    detail = policy_response(policy, include_yaml=True, detail=True)
+    assert detail["schema"] == "mac.openshell.policy.detail.v1"
+    assert detail["policy_text"] == POLICY.strip()
+    transition = policy_transition_response("created", policy)
+    assert transition["schema"] == "mac.openshell.policy.transition.v1"
+    assert "policy_text" not in transition["policy"]
 
     updated = cp.update_openshell_policy(
         policy.id,
@@ -40,7 +57,14 @@ def test_openshell_policy_crud_versions_assignment_and_status():
         updated_by="operator",
     )
     assert updated.version == 2
-    assert [version.version for version in cp.list_openshell_policy_versions(policy.id)] == [2, 1]
+    versions = cp.list_openshell_policy_versions(policy.id)
+    assert [version.version for version in versions] == [2, 1]
+    version_summary = policy_version_response(versions[0])
+    assert version_summary["schema"] == "mac.openshell.policy.version.summary.v1"
+    assert "policy_text" not in version_summary
+    version_detail = policy_version_response(cp.get_openshell_policy_version(policy.id, "2"), include_yaml=True)
+    assert version_detail["schema"] == "mac.openshell.policy.version.detail.v1"
+    assert version_detail["policy_text"].endswith("# comment")
 
     assignment = cp.assign_openshell_policy(policy.id, target_type="agent", target_id=agent.id)
     assert assignment.policy_version == 2
@@ -58,6 +82,45 @@ def test_openshell_policy_crud_versions_assignment_and_status():
     assert detail["required"] is True
     assert detail["effective"]["deployed"] is True
     assert detail["assignment"]["id"] == assignment.id
+    assert detail["policy"]["yaml_included"] is False
+    assert "policy_text" not in detail["policy"]
+
+
+def test_openshell_policy_validation_contracts_are_bounded_and_redacted():
+    valid = validate_policy_yaml(POLICY)
+    assert valid["schema"] == "mac.openshell.policy.validation.v1"
+    assert valid["valid"] is True
+    assert valid["checksum"].startswith("sha256:")
+    assert valid["parsed_metadata"]["network_policy_names"] == ["mac_hub"]
+    assert valid["diagnostics"] == []
+
+    empty = validate_policy_yaml("  \n")
+    assert empty["valid"] is False
+    assert empty["diagnostics"][0]["code"] == "empty"
+
+    oversized = validate_policy_yaml("version: 1\n# " + ("x" * MAX_POLICY_YAML_BYTES))
+    assert oversized["valid"] is False
+    assert oversized["diagnostics"][0]["code"] == "oversized"
+
+    malformed = validate_policy_yaml("version: [unterminated\npassword: fleet-secret-value")
+    assert malformed["valid"] is False
+    assert malformed["diagnostics"][0]["code"] == "malformed"
+    assert "fleet-secret-value" not in str(malformed["diagnostics"])
+
+    unsupported = validate_policy_yaml("---\nversion: 1\n---\nversion: 1\n")
+    assert unsupported["valid"] is False
+    assert unsupported["diagnostics"][0]["code"] == "unsupported_document"
+
+    bad_field = validate_policy_yaml(
+        "version: 1\nnetwork_policies:\n  bad:\n    endpoints:\n      - host: hub\n        port: 70000\n"
+    )
+    assert bad_field["valid"] is False
+    assert bad_field["diagnostics"][0]["path"].endswith(".port")
+
+    templated = validate_policy_yaml(
+        "version: 1\nnetwork_policies:\n  mac_hub:\n    endpoints:\n      - host: __MAC_HUB_HOST__\n        port: __MAC_HUB_PORT__\n"
+    )
+    assert templated["valid"] is True
 
 
 def test_action_events_project_command_audit_export_and_memory_summary():

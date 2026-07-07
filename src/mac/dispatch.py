@@ -1960,15 +1960,29 @@ class RemoteDispatch:
             path += _query({"actor": actor})
         return _Dictish(self._delete(path))
 
+    def validate_openshell_policy(self, policy_text: str) -> Dict[str, Any]:
+        return self._post("/openshell/policies/validate", {"policy_text": policy_text})
+
     def render_openshell_policy(self, policy_id: str, **kw: Any) -> Dict[str, Any]:
         return self._post(
             "/openshell/policies/%s/render" % quote(policy_id, safe=""),
             _drop_none(kw),
         )
 
-    def list_openshell_policy_versions(self, policy_id: str) -> List[_Dictish]:
+    def list_openshell_policy_versions(self, policy_id: str, **kw: Any) -> List[_Dictish]:
         return _wrap_list(
-            self._get("/openshell/policies/%s/versions" % quote(policy_id, safe=""))
+            self._get("/openshell/policies/%s/versions" % quote(policy_id, safe=""), **kw)
+        )
+
+    def get_openshell_policy_version(
+        self, policy_id: str, version_ref: str, **kw: Any
+    ) -> _Dictish:
+        return _Dictish(
+            self._get(
+                "/openshell/policies/%s/versions/%s"
+                % (quote(policy_id, safe=""), quote(version_ref, safe="")),
+                **kw,
+            )
         )
 
     def assign_openshell_policy(self, policy_id: str, **kw: Any) -> _Dictish:
