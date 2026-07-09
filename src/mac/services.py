@@ -7552,6 +7552,10 @@ class ControlPlane:
                 detail=detail or {},
                 created_at=now,
             )
+            if target in TERMINAL_TASK_STATES:
+                self._retract_pending_reviews_transactional(
+                    conn, task_id, target, actor, now
+                )
             if target in TERMINAL_TASK_STATES.union({TaskState.BLOCKED.value}):
                 row = conn.execute(
                     "SELECT workflow_run_id FROM tasks WHERE id = ?", (task_id,)
@@ -7653,6 +7657,9 @@ class ControlPlane:
                 WHERE id = ?
                 """,
                 (TaskState.COMPLETED.value, now, json_dumps(metadata), now, task_id),
+            )
+            self._retract_pending_reviews_transactional(
+                conn, task_id, TaskState.COMPLETED.value, actor, now
             )
             self._record_history(
                 task_id,
@@ -16652,6 +16659,77 @@ class ControlPlane:
                 "reviewer_agent_id": review.reviewer_agent_id,
                 "reason": reason,
             },
+        )
+
+    def _retract_pending_reviews_transactional(
+        self,
+        conn: Any,
+        task_id: str,
+        target_state: str,
+        actor: str,
+        now: str,
+    ) -> None:
+        """Atomically retract all pending reviews for *task_id* inside *conn*.
+
+        Called when a task transitions to a terminal state (CANCELLED, FAILED,
+        COMPLETED) so that any open review assignments are cancelled in the
+        same database transaction as the state change.  For each pending review:
+        - sets ``reviews.status`` to ``retracted``
+        - sets ``reviews.reason`` to ``task_terminal_<state>``
+        - sets ``reviews.completed_at`` to *now*
+        - writes a ``task.review_retracted`` history row
+        Queued ``produce_review_verdict`` nudge messages for the task are also
+        invalidated (set to REJECTED) within the same transaction.
+        """
+        reason = "task_terminal_%s" % target_state
+        pending_rows = conn.execute(
+            "SELECT * FROM reviews WHERE task_id = ? AND status = ?",
+            (task_id, ReviewStatus.PENDING.value),
+        ).fetchall()
+        for row in pending_rows:
+            conn.execute(
+                """
+                UPDATE reviews
+                SET status = ?, reason = ?, completed_at = ?
+                WHERE id = ? AND status = ?
+                """,
+                (
+                    ReviewStatus.RETRACTED.value,
+                    reason,
+                    now,
+                    row["id"],
+                    ReviewStatus.PENDING.value,
+                ),
+            )
+            self._record_history(
+                task_id,
+                "task.review_retracted",
+                actor,
+                None,
+                None,
+                {
+                    "review_id": row["id"],
+                    "reviewer_agent_id": row["reviewer_agent_id"],
+                    "reason": reason,
+                },
+                conn=conn,
+            )
+        # Invalidate any queued produce_review_verdict nudge messages for this task.
+        conn.execute(
+            """
+            UPDATE messages
+            SET status = ?
+            WHERE task_id = ?
+              AND status = ?
+              AND message_type = ?
+              AND json_extract(payload, '$.reason') = 'produce_review_verdict'
+            """,
+            (
+                MessageStatus.REJECTED.value,
+                task_id,
+                MessageStatus.QUEUED.value,
+                MessageType.NUDGE.value,
+            ),
         )
 
     def _select_default_reviewer(

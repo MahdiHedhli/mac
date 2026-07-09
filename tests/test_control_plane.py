@@ -10492,6 +10492,144 @@ def test_force_complete_overrides_review_gate_for_stranded_task(cp):
     assert hist[-1].detail.get("from_state") == TaskState.FAILED.value
 
 
+
+
+# ---------------------------------------------------------------------------
+# Retract pending reviews when task becomes terminal
+# ---------------------------------------------------------------------------
+
+def _setup_task_with_pending_review(cp):
+    """Helper: create a task in NEEDS_REVIEW state with one pending review assigned."""
+    worker = register_agent(cp, "worker-rr", ["python"])
+    reviewer = register_agent(cp, "reviewer-rr", ["review"])
+    task = cp.create_task("retract me", required_capabilities=["python"])
+    cp.claim_task(task.id, worker.id)
+    cp.start_task(task.id, worker.id)
+    cp.add_evidence(
+        task.id,
+        "test",
+        "file://repo",
+        "did the thing",
+        worker.id,
+        metadata=verified_repo_metadata(cp, worker.id),
+    )
+    cp.submit_for_review(task.id, worker.id)
+    # Assign a review via advance_default_review_workflow
+    cp.advance_default_review_workflow(task.id)
+    pending = [
+        r for r in cp.list_reviews(task.id)
+        if r.status == ReviewStatus.PENDING.value
+    ]
+    return task, worker, reviewer, pending
+
+
+def test_cancel_task_retracts_pending_reviews(cp):
+    """Cancelling a task must atomically retract all pending reviews."""
+    task, worker, reviewer, pending = _setup_task_with_pending_review(cp)
+    assert pending, "expected at least one pending review before cancellation"
+
+    cp.transition_task(task.id, TaskState.CANCELLED.value, "operator", {"reason": "no longer needed"})
+
+    reviews = cp.list_reviews(task.id)
+    for review in reviews:
+        assert review.status == ReviewStatus.RETRACTED.value, (
+            "review %s should be retracted after cancellation, got %s" % (review.id, review.status)
+        )
+        assert review.reason == "task_terminal_cancelled"
+        assert review.completed_at is not None
+
+    hist_types = [h.event_type for h in cp.task_history(task.id)]
+    assert "task.review_retracted" in hist_types
+
+
+def test_fail_task_retracts_pending_reviews(cp):
+    """Failing a task must atomically retract all pending reviews."""
+    task, worker, reviewer, pending = _setup_task_with_pending_review(cp)
+    assert pending, "expected at least one pending review before failure"
+
+    cp.transition_task(task.id, TaskState.FAILED.value, "dispatcher", {"reason": "unrecoverable"})
+
+    reviews = cp.list_reviews(task.id)
+    for review in reviews:
+        assert review.status == ReviewStatus.RETRACTED.value
+        assert review.reason == "task_terminal_failed"
+        assert review.completed_at is not None
+
+    hist_types = [h.event_type for h in cp.task_history(task.id)]
+    assert "task.review_retracted" in hist_types
+
+
+def test_force_complete_task_retracts_pending_reviews(cp):
+    """force_complete_task must atomically retract all pending reviews."""
+    task, worker, reviewer, pending = _setup_task_with_pending_review(cp)
+    assert pending, "expected at least one pending review before force-complete"
+
+    cp.force_complete_task(task.id, "operator", reason="merged externally")
+
+    reviews = cp.list_reviews(task.id)
+    for review in reviews:
+        assert review.status == ReviewStatus.RETRACTED.value
+        assert review.reason == "task_terminal_completed"
+        assert review.completed_at is not None
+
+    hist_types = [h.event_type for h in cp.task_history(task.id)]
+    assert "task.review_retracted" in hist_types
+
+
+def test_cancel_task_invalidates_queued_review_verdict_nudges(cp):
+    """Cancellation must invalidate queued produce_review_verdict nudge messages."""
+    from mac.models import MessageType, new_id, utcnow
+
+    task, worker, reviewer, pending = _setup_task_with_pending_review(cp)
+    assert pending, "expected at least one pending review"
+    review = pending[0]
+
+    # Plant a queued produce_review_verdict nudge directly into the messages table.
+    now = utcnow()
+    msg_id = new_id("msg")
+    cp.store.execute(
+        """
+        INSERT INTO messages (
+            id, sender_agent_id, recipient_agent_id, task_id, message_type,
+            payload, status, created_at, delivered_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, NULL)
+        """,
+        (
+            msg_id,
+            "dispatcher",
+            review.reviewer_agent_id,
+            task.id,
+            MessageType.NUDGE.value,
+            '{"task_id": "%s", "review_id": "%s", "reason": "produce_review_verdict"}' % (task.id, review.id),
+            MessageStatus.QUEUED.value,
+            now,
+        ),
+    )
+
+    cp.transition_task(task.id, TaskState.CANCELLED.value, "operator", {"reason": "cancelled"})
+
+    row = cp.store.query_one("SELECT status FROM messages WHERE id = ?", (msg_id,))
+    assert row is not None
+    assert row["status"] == MessageStatus.REJECTED.value, (
+        "queued nudge should have been invalidated (REJECTED) on cancellation, got %s" % row["status"]
+    )
+
+
+def test_terminal_transition_noop_when_no_pending_reviews(cp):
+    """Transitioning to terminal state with no pending reviews must succeed without error."""
+    task = cp.create_task("no reviews task", required_capabilities=["python"])
+    worker = register_agent(cp, "worker-nr", ["python"])
+    cp.claim_task(task.id, worker.id)
+    cp.start_task(task.id, worker.id)
+
+    # Transition directly to FAILED — no reviews were ever created.
+    cp.transition_task(task.id, TaskState.FAILED.value, "dispatcher", {"reason": "timeout"})
+
+    assert cp.get_task(task.id).state == TaskState.FAILED.value
+    reviews = cp.list_reviews(task.id)
+    assert reviews == [], "no reviews should exist"
+
+
 # ---------------------------------------------------------------------------
 # mac-kg8y: Rollout promotion / rollback must atomically deploy to environment
 # ---------------------------------------------------------------------------
