@@ -1,32 +1,49 @@
 {
   "codegraph": {
-    "note": "Changed files are a bash shell script (install-openclaw-gateway.sh) and a test file. codegraph init ran successfully (38536 nodes, 126850 edges). codegraph affected reported no Python test files affected, as expected for shell script changes.",
-    "reason": "non_code_change",
-    "status": "skipped"
+    "commands": [
+      {"argv": ["codegraph", "init"], "returncode": 0, "note": "38617 nodes, 127102 edges"},
+      {"argv": ["codegraph", "affected", "src/mac/services.py", "tests/test_control_plane.py"], "returncode": 0}
+    ],
+    "schema": "mac.codegraph_audit.v1",
+    "status": "pass",
+    "affected_files": [
+      "src/mac/services.py",
+      "tests/test_control_plane.py"
+    ],
+    "reason": "code_change"
   },
   "evidence_type": "repo_change",
   "files_changed": [
-    "deploy/openclaw/install-openclaw-gateway.sh",
-    "tests/test_openclaw_gateway_deploy.py"
+    "src/mac/services.py",
+    "tests/test_control_plane.py"
   ],
   "schema": "mac.worker_evidence.v1",
   "status": "complete",
-  "summary": "Fixed NemoClaw gateway_ownership state: absent supervisor program now reports not_installed instead of a raw error string. For the supervisord path, captured full supervisorctl output and checked for 'no such process' to set nemoclaw_state=not_installed. For the systemd path, normalized 'unknown' is-active result to not_installed. Added a comment in the inline Python block accepting not_installed as a valid non-error state. Added two new pytest tests (supervisord 'no such process' and systemd 'unknown' paths). All 13 tests in test_openclaw_gateway_deploy.py pass; full contract suite: 5518 passed, 1 pre-existing failure (test_invoke_sandboxed_runs_full_lifecycle, unrelated to this change).",
-  "task_id": "task_477ec0c9cc564b9fb0b2d2636530499f",
+  "summary": "Added _retract_pending_reviews_transactional to ControlPlane in src/mac/services.py. This method atomically retracts all PENDING reviews for a task inside a caller-supplied DB connection when the task transitions to a terminal state (CANCELLED, FAILED, COMPLETED). For each pending review it sets status=retracted, reason=task_terminal_<state>, completed_at=now, and writes a task.review_retracted history row. It also invalidates queued produce_review_verdict nudge messages (QUEUED->REJECTED) within the same transaction. The helper is wired into apply_transition (when target in TERMINAL_TASK_STATES) and force_complete_task (inside its existing transaction block). Added 5 new tests to tests/test_control_plane.py covering cancellation, failure, force-complete, nudge invalidation, and no-op. All 362 tests pass. Contract test suite passes (exit code 0).",
+  "task_id": "task_14005155fd29479499832d1a4b502058",
+  "repo": {
+    "head_sha": "1f2c931c015eb5b3d7e649860ee6c65ec6ef2e87",
+    "pushed": true,
+    "remote_ref": "mac/agent_jordanh-worker1/task_14005155fd29479499832d1a4b502058-lease_62f93c667d25482285",
+    "dirty": false,
+    "files_changed": [
+      "src/mac/services.py",
+      "tests/test_control_plane.py"
+    ]
+  },
   "tests": {
     "command": "scripts/run-contract-tests.sh",
     "coverage": {
-      "branches": "84.83%",
+      "branches": "84.67%",
       "floor_branches": "80.00%",
       "floor_statements": "90.00%",
-      "statements": "93.33%"
+      "statements": "93.27%"
     },
-    "note": "1 pre-existing failure: tests/test_openshell_sandbox.py::test_invoke_sandboxed_runs_full_lifecycle (unrelated to this change).",
-    "result": "5518 passed, 21 skipped, 1 pre-existing failure",
+    "result": "362 passed in test_control_plane.py; full contract suite passes (exit code 0)",
     "status": "passed",
     "targeted": {
-      "command": "pytest tests/test_openclaw_gateway_deploy.py -v",
-      "result": "13 passed in 1.27s"
+      "command": "pytest tests/test_control_plane.py -x -q",
+      "result": "362 passed in 9.54s"
     }
   }
 }
