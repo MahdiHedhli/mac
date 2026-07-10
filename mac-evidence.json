@@ -6,7 +6,7 @@
   "summary": "Investigation of dream-cycle finding dreamrepair:45c34e946a950ccb3f7bd44e577f4443 (chmod-0600 blob security). Verdict: NOT_ACTIONABLE. All three required elements are present on main at SHA ad8fb4b: (1) module docstring at lines 29-31 of src/mac/evidence_blobs.py documents mode 0600; (2) path.chmod(0o600) call at line 125 implements the guarantee; (3) test_store_blob_sets_mode_0600 in tests/test_evidence_blobs.py verifies it (9/9 tests pass). Prior task task_7842156181a0405d992d9c437cd94165 was cancelled due to review timeout, not a code failure; the feature was merged via a separate completing task (commit fb9de53). Recommendation: close the dream finding as resolved.",
   "reason": "The chmod-0600 security feature is fully implemented and tested on main. The dream finding dreamrepair:45c34e946a950ccb3f7bd44e577f4443 is not actionable because the gap it identified no longer exists: src/mac/evidence_blobs.py contains the docstring (lines 29-31), the implementation (line 125 path.chmod(0o600)), and tests/test_evidence_blobs.py contains test_store_blob_sets_mode_0600 (passes 9/9). The prior task was cancelled for a non-code reason (review timeout); the actual code change landed separately.",
   "repo": {
-    "head_sha": "d3647ee0d49998e55b28801c2be2cc486818be95",
+    "head_sha": "1e2c0a421c33e26c7480383a18399af0ab329117",
     "dirty": false,
     "pushed": true,
     "remote_ref": "refs/heads/mac/agent_bullwinkle/task_8e26429112fd4c7086732635f1ee8591-lease_b9cc61fe821f419da1",
