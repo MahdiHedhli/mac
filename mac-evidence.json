@@ -51,10 +51,11 @@
     "callers": "codegraph callers src/mac/evidence_blobs.py: src/mac/services.py, tests/test_evidence_blobs.py"
   },
   "repo": {
-    "head_sha": "79e6e6627f254a69d453b1de567e6425c62611a7",
+    "head_sha": "b1a4dc5da284c373eb0369722fb308e4bd532a19",
     "base_sha": "6cf0212cd52ab2be55900f58d8be5fb8ee5e42d9",
     "branch": "mac/agent_natasha/task_dd06585b747b4589bc587d8bf7b71292-lease_b4ced36ead69493b89",
+    "remote_ref": "refs/heads/mac/agent_natasha/task_dd06585b747b4589bc587d8bf7b71292-lease_b4ced36ead69493b89",
     "dirty": false,
-    "pushed": false
+    "pushed": true
   }
 }
