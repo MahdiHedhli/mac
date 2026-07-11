@@ -3,17 +3,18 @@
   "evidence_type": "repo_change",
   "task_id": "task_61761a7cbb4e4d1c9e2a968c6378d48d",
   "status": "complete",
-  "summary": "Rebased task branch on current origin/main (64686ab), ran full contract test suite (5688 passed, 21 skipped, 0 failed; statements 93.11%, branches 84.49% — both above floor), and delivered repo_change evidence for parent task task_ccf4b11628a74ad1b465ebfb28a1f57d. Investigation verdict: PASS — evidence_blobs.py 0600 permission guarantee correctly implemented with no TOCTOU window and accurate docstrings.",
+  "summary": "Rebased task branch on current origin/main (64686ab), ran full contract test suite (5688 passed, 21 skipped, 0 failed; statements 93.11%, branches 84.49% — both above floor), committed and pushed mac-evidence.json to branch mac/agent_jordanh-gke/task_61761a7cbb4e4d1c9e2a968c6378d48d-lease_d813c0d30ece4a14bb. Delivering repo_change evidence for parent task task_ccf4b11628a74ad1b465ebfb28a1f57d. Investigation verdict: PASS — evidence_blobs.py 0600 permission guarantee correctly implemented.",
   "steps_performed": [
     "Read executor policy and task.json to understand requirements.",
     "Located task worktree at /sandbox/task_61761a7cbb4e4d1c9e2a968c6378d48d/repo-lease_d813c0d30ece4a14bb301009c4d763f1.",
-    "Set up git remote 'origin' using x-access-token with MAC_WORKER_TOKEN against github.com/jordanhubbard/mac.git.",
+    "Set up git remote 'origin' using x-access-token against github.com/jordanhubbard/mac.git.",
     "Fetched origin/main and created task branch mac/agent_jordanh-gke/task_61761a7cbb4e4d1c9e2a968c6378d48d-lease_d813c0d30ece4a14bb from origin/main (HEAD 64686ab3774c34bd16431339c69d19026be14ea4).",
     "Confirmed bootstrap artifacts present (.venv/bin/python, .venv/bin/pytest, .venv/bin/coverage).",
     "Ran bash scripts/run-contract-tests.sh: 5688 passed, 21 skipped, 0 failed (431.72s); statements 93.11% (floor 90.00%); branches 84.49% (floor 80.00%).",
     "Wrote mac-evidence.json with evidence_type=repo_change.",
-    "Staged and committed mac-evidence.json.",
-    "Pushed branch to origin."
+    "Staged and committed mac-evidence.json (commit a18dbb2).",
+    "Resolved github.token secret via MAC secrets API (/secrets/github.token/resolve).",
+    "Pushed branch to origin: new branch mac/agent_jordanh-gke/task_61761a7cbb4e4d1c9e2a968c6378d48d-lease_d813c0d30ece4a14bb pushed successfully."
   ],
   "tests": {
     "command": "bash scripts/run-contract-tests.sh",
@@ -36,12 +37,13 @@
     "rationale": "No source files changed; only mac-evidence.json (non-source metadata) was added. CodeGraph impact analysis not required for evidence-only commits."
   },
   "repo": {
-    "head_sha": "64686ab3774c34bd16431339c69d19026be14ea4",
+    "head_sha": "a18dbb205a85eb05511eba60468319dbbe42d24c",
     "pushed": true,
     "dirty": false,
     "files_changed": ["mac-evidence.json"],
     "branch": "mac/agent_jordanh-gke/task_61761a7cbb4e4d1c9e2a968c6378d48d-lease_d813c0d30ece4a14bb",
-    "remote_ref": "refs/heads/mac/agent_jordanh-gke/task_61761a7cbb4e4d1c9e2a968c6378d48d-lease_d813c0d30ece4a14bb"
+    "remote_ref": "refs/heads/mac/agent_jordanh-gke/task_61761a7cbb4e4d1c9e2a968c6378d48d-lease_d813c0d30ece4a14bb",
+    "remote_url": "https://github.com/jordanhubbard/mac.git"
   },
   "parent_task_id": "task_ccf4b11628a74ad1b465ebfb28a1f57d",
   "investigation_verdict": {
@@ -50,9 +52,9 @@
     "source": "Prior investigation by agent_rocky (task attempt 1)"
   },
   "assumptions": [
-    "MAC_WORKER_TOKEN used as GitHub x-access-token since MAC_TASK_REPO_REMOTE showed <redacted> and no ~/.mac/token file existed.",
+    "GitHub token obtained via MAC secrets API /secrets/github.token/resolve using MAC_WORKER_TOKEN.",
     "No source code changes required for this repair/delivery task — only mac-evidence.json was modified.",
     "CodeGraph not run because no source files were changed.",
-    "The deterministic host finalizer will handle canonical rebase and final push if needed."
+    "The deterministic host finalizer will handle canonical rebase if needed before merging to main."
   ]
 }
