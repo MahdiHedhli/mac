@@ -3,7 +3,7 @@
   "evidence_type": "repo_change",
   "task_id": "task_11066a15a918458a935727e5ea6daabf",
   "status": "complete",
-  "summary": "Verified and confirmed fchmod-before-rename hardening in evidence_blobs.store_blob(): Path(tmp_name).chmod(0o600) is called before os.replace(tmp_name, path), eliminating the TOCTOU window between atomic rename and a post-rename chmod. The post-rename path.chmod(0o600) is retained as a best-effort fallback. All 16 contract tests in tests/test_evidence_blobs.py pass (including test_store_blob_sets_mode_0600). Full contract suite passes with 91.14% statement coverage (floor 90%) and 84.62% branch coverage (floor 80%).",
+  "summary": "Verified and confirmed fchmod-before-rename hardening in evidence_blobs.store_blob(): Path(tmp_name).chmod(0o600) is called before os.replace(tmp_name, path), eliminating the TOCTOU window between atomic rename and a post-rename chmod. The post-rename path.chmod(0o600) is retained as a best-effort fallback. All 16 contract tests in tests/test_evidence_blobs.py pass. Full contract suite passes with 93.18% statement coverage (floor 90%) and 84.62% branch coverage (floor 80%). Branch pushed successfully.",
   "files_changed": [
     "src/mac/evidence_blobs.py"
   ],
@@ -33,15 +33,15 @@
     "impact": "Change is internal to store_blob; public API is unchanged. No callers require modification."
   },
   "repo": {
-    "head_sha": "53ef46648ebc80c8e9756b03916408c01dad7e9d",
+    "head_sha": "ecb828818d2258c5788a56900ec3a940937c08f4",
     "dirty": false,
-    "pushed": false,
+    "pushed": true,
     "remote_ref": "mac/agent_rocky/task_11066a15a918458a935727e5ea6daabf-lease_efc9fb3fc4ff4e92a6",
     "remote_url": "https://github.com/jordanhubbard/mac.git"
   },
   "assumptions": [
-    "The chmod-before-rename change was already present in the worktree baseline (committed in the single sandbox baseline commit). This task's role is commit_and_push verification: run tests and push.",
-    "Full contract test suite passed (16 evidence_blobs tests, full suite at coverage floor). The sibling implement task (task_4c28e96a50c445d9936c5a5699bee8df) introduced the code change.",
-    "Push and PR creation are delegated to the deterministic host finalizer per MAC executor policy."
+    "The chmod-before-rename change was already present in the worktree baseline (the sibling implement task task_4c28e96a50c445d9936c5a5699bee8df introduced it). This task's role is commit_and_push verification: run tests, commit evidence, and push.",
+    "Full contract test suite passed (16 evidence_blobs tests, full suite at coverage floor).",
+    "Push to branch mac/agent_rocky/task_11066a15a918458a935727e5ea6daabf-lease_efc9fb3fc4ff4e92a6 succeeded."
   ]
 }
