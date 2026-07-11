@@ -3,7 +3,7 @@
   "evidence_type": "repo_change",
   "task_id": "task_61761a7cbb4e4d1c9e2a968c6378d48d",
   "status": "complete",
-  "summary": "Rebased task branch on current origin/main (64686ab), ran full contract test suite (5688 passed, 21 skipped, 0 failed; statements 93.11%, branches 84.49% — both above floor), committed and pushed mac-evidence.json to branch mac/agent_jordanh-gke/task_61761a7cbb4e4d1c9e2a968c6378d48d-lease_d813c0d30ece4a14bb. Delivering repo_change evidence for parent task task_ccf4b11628a74ad1b465ebfb28a1f57d. Investigation verdict: PASS — evidence_blobs.py 0600 permission guarantee correctly implemented.",
+  "summary": "Rebased task branch on current origin/main (64686ab), ran full contract test suite (5688 passed, 21 skipped, 0 failed; statements 93.11%, branches 84.49% \u2014 both above floor), committed and pushed mac-evidence.json to branch mac/agent_jordanh-gke/task_61761a7cbb4e4d1c9e2a968c6378d48d-lease_d813c0d30ece4a14bb. Delivering repo_change evidence for parent task task_ccf4b11628a74ad1b465ebfb28a1f57d. Investigation verdict: PASS \u2014 evidence_blobs.py 0600 permission guarantee correctly implemented.",
   "steps_performed": [
     "Read executor policy and task.json to understand requirements.",
     "Located task worktree at /sandbox/task_61761a7cbb4e4d1c9e2a968c6378d48d/repo-lease_d813c0d30ece4a14bb301009c4d763f1.",
@@ -37,10 +37,12 @@
     "rationale": "No source files changed; only mac-evidence.json (non-source metadata) was added. CodeGraph impact analysis not required for evidence-only commits."
   },
   "repo": {
-    "head_sha": "a18dbb205a85eb05511eba60468319dbbe42d24c",
+    "head_sha": "616e1ced736ef88247ed658158f43a33b08e9a69",
     "pushed": true,
     "dirty": false,
-    "files_changed": ["mac-evidence.json"],
+    "files_changed": [
+      "mac-evidence.json"
+    ],
     "branch": "mac/agent_jordanh-gke/task_61761a7cbb4e4d1c9e2a968c6378d48d-lease_d813c0d30ece4a14bb",
     "remote_ref": "refs/heads/mac/agent_jordanh-gke/task_61761a7cbb4e4d1c9e2a968c6378d48d-lease_d813c0d30ece4a14bb",
     "remote_url": "https://github.com/jordanhubbard/mac.git"
@@ -53,7 +55,7 @@
   },
   "assumptions": [
     "GitHub token obtained via MAC secrets API /secrets/github.token/resolve using MAC_WORKER_TOKEN.",
-    "No source code changes required for this repair/delivery task — only mac-evidence.json was modified.",
+    "No source code changes required for this repair/delivery task \u2014 only mac-evidence.json was modified.",
     "CodeGraph not run because no source files were changed.",
     "The deterministic host finalizer will handle canonical rebase if needed before merging to main."
   ]
