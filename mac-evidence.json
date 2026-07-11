@@ -60,19 +60,23 @@
   "codegraph": {
     "status": "passed",
     "init": "codegraph init completed: 39,130 nodes, 128,146 edges",
-    "affected_files": ["mac-evidence.json"],
+    "affected_files": [
+      "mac-evidence.json"
+    ],
     "affected_result": "No test files affected by mac-evidence.json",
     "audit_outcome": "mac-evidence.json is metadata only; no code impact."
   },
   "repo": {
-    "head_sha": null,
+    "head_sha": "38f5a5b31b64924044212f43c38a08046ea2b134",
     "pushed": false,
     "dirty": false,
-    "files_changed": ["mac-evidence.json"],
+    "files_changed": [
+      "mac-evidence.json"
+    ],
     "branch": "mac/agent_jordanh-worker1/task_75f77dfde4434d88a261b35e50fbb235-lease_6e6c55cc3270428fb0"
   },
   "assumptions": [
-    "child2 (repair task) already contained child1 (investigate task) in its ancestry — no explicit merge commit needed, fast-forward integration is correct per merge_each_exact_child_commit strategy.",
+    "child2 (repair task) already contained child1 (investigate task) in its ancestry \u2014 no explicit merge commit needed, fast-forward integration is correct per merge_each_exact_child_commit strategy.",
     "Base SHA 5ad43061517c1fcec1d0257b7db6290ac5d4f7db matches child2 head exactly, confirming child2 is the starting point for integration.",
     "No source code conflicts to resolve between children since child2 supersedes child1 linearly.",
     "evidence_type=repo_change as required by execution contract."
