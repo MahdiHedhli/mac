@@ -67,8 +67,8 @@
     "audit_outcome": "mac-evidence.json is metadata only; no code impact."
   },
   "repo": {
-    "head_sha": "38f5a5b31b64924044212f43c38a08046ea2b134",
-    "pushed": false,
+    "head_sha": "707079de2f45ac074800aa4a51ddaa44f67a6221",
+    "pushed": true,
     "dirty": false,
     "files_changed": [
       "mac-evidence.json"
