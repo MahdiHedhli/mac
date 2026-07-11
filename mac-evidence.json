@@ -3,11 +3,11 @@
   "evidence_type": "repo_change",
   "task_id": "task_6bfcc70619c14607a5afa0754264aa82",
   "status": "complete",
-  "summary": "Fan-in integration pass: fetched and verified both child branches (task_2823b0388527412182874cdd4eb5d69b @ 20f93840 and task_6f41bfd41c51428cba556fd4573809b7 @ ebbc1df1). Both commits were already present in origin/main (add97b46) via prior merge (e35ead1). Integration branch mac/agent_bullwinkle/task_6bfcc70619c14607a5afa0754264aa82-lease_d5047d094e21432898 created at origin/main HEAD with verified ancestry. Full contract test suite passed (scripts/run-contract-tests.sh, exit 0). CodeGraph initialized (39130 nodes, 128146 edges); changed files deploy/openclaw/RUNBOOK.md, deploy/openclaw/install-openclaw-gateway.sh, tests/test_openclaw_gateway_deploy.py show no broader impact beyond the openclaw deploy test file itself.",
+  "summary": "Fan-in integration pass: fetched and verified both child branches (task_2823b0388527412182874cdd4eb5d69b @ 20f93840 and task_6f41bfd41c51428cba556fd4573809b7 @ ebbc1df1). Both commits were already present in origin/main (add97b46) via prior merge (e35ead1). Integration branch created at origin/main HEAD with verified ancestry. Full contract test suite passed (scripts/run-contract-tests.sh, exit 0, coverage 93.21% stmt / 84.64% branch). CodeGraph initialized (39130 nodes, 128146 edges); changed files show no broader impact beyond the openclaw deploy test file itself.",
   "repo": {
     "base_sha": "add97b460fbfe7e4b41f77b4a0a3d184816c138b",
     "branch": "mac/agent_bullwinkle/task_6bfcc70619c14607a5afa0754264aa82-lease_d5047d094e21432898",
-    "head_sha": "add97b460fbfe7e4b41f77b4a0a3d184816c138b",
+    "head_sha": "44c234908fdb7fead69d63ad0700edac5fcb3e67",
     "dirty": false,
     "pushed": true,
     "remote_ref": "refs/heads/mac/agent_bullwinkle/task_6bfcc70619c14607a5afa0754264aa82-lease_d5047d094e21432898",
@@ -42,17 +42,18 @@
         "agent": "agent_natasha",
         "head_sha": "20f93840230dd4ef93245fc1ca59033e407f82f7",
         "remote_ref": "refs/heads/mac/agent_natasha/task_2823b0388527412182874cdd4eb5d69b-lease_bd5bf09d60cf427983",
-        "ancestry": "present in origin/main via e35ead1"
+        "ancestry": "present in origin/main via merge e35ead1"
       },
       {
         "task_id": "task_6f41bfd41c51428cba556fd4573809b7",
         "agent": "agent_jordanh-worker1",
         "head_sha": "ebbc1df13c5c0b97cb286d0d9091d0a542c74bc6",
         "remote_ref": "refs/heads/mac/agent_jordanh-worker1/task_6f41bfd41c51428cba556fd4573809b7-lease_b27e4dfe86b74fac9e",
-        "ancestry": "present in origin/main via e35ead1"
+        "ancestry": "present in origin/main via merge e35ead1"
       }
     ],
-    "integration_sha": "add97b460fbfe7e4b41f77b4a0a3d184816c138b",
+    "integration_base_sha": "add97b460fbfe7e4b41f77b4a0a3d184816c138b",
+    "integration_head_sha": "44c234908fdb7fead69d63ad0700edac5fcb3e67",
     "conflicts": "none"
   }
 }
