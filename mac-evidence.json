@@ -1,43 +1,61 @@
 {
   "schema": "mac.worker_evidence.v1",
   "evidence_type": "repo_change",
-  "task_id": "task_637fca3a8d9b4023a86ba147eea571ee",
+  "task_id": "task_30bddf488faa4ff5bd1f24a7308d1a20",
   "status": "complete",
-  "summary": "Bumped OPENCLAW_IMAGE_REVISION to \"9\" in deploy/openclaw/install-openclaw-gateway.sh (line 11) and updated the matching test assertion in tests/test_openclaw_gateway_deploy.py (line 49). All 17 openclaw gateway deploy tests pass.",
-
-  "baseline_tests": {
-    "command": ".venv/bin/python -m pytest tests/test_openclaw_gateway_deploy.py -v",
-    "result": "17 passed in 1.45s",
-    "status": "green"
-  },
-
-  "tests": {
-    "command": ".venv/bin/python -m pytest tests/test_openclaw_gateway_deploy.py -v",
-    "result": "17 passed",
-    "status": "green",
-    "note": "All 17 openclaw gateway deploy tests pass after bumping OPENCLAW_IMAGE_REVISION to \"9\". Full contract suite (scripts/run-contract-tests.sh) was also run and completed; pre-existing unrelated failures exist in the suite but are not caused by this change."
-  },
-
-  "codegraph": {
-    "status": "not_applicable",
-    "reason": "config_only_change",
-    "note": "Changed files are a bash shell script variable (deploy/openclaw/install-openclaw-gateway.sh) and a test assertion string (tests/test_openclaw_gateway_deploy.py). No Python public APIs were modified; CodeGraph analysis is not applicable for shell config string changes."
-  },
-
-  "repo": {
-    "head_sha": "36cd4d1e167bec735864cf28adeea4df7ecf8a18",
-    "pushed": false,
-    "dirty": false,
-    "files_changed": [
-      "deploy/openclaw/install-openclaw-gateway.sh",
-      "tests/test_openclaw_gateway_deploy.py"
+  "summary": "Cooperative integration of child task_0f45344fd43144f592b1654c70f62ce5 (investigate ui freeze failure pattern). Child commit c75afa6 was already incorporated in origin/main (20afa9ef); integration branch set to origin/main. Verdict from child: NOT_ACTIONABLE — all 4 UI source files carry correct freeze markers, ADR-0010 exists, 13 freeze-guard tests and 76 UI tests pass, full contract suite 5672 passed. Dream-cycle finding is a false positive; no source repair needed. Integration contract tests: 5672 passed, 21 skipped.",
+  "integration": {
+    "mode": "cooperative_integration",
+    "child_tasks": [
+      {
+        "task_id": "task_0f45344fd43144f592b1654c70f62ce5",
+        "head_sha": "c75afa6de7eb8ac3f9ddf31799efe935b9628581",
+        "remote_ref": "refs/heads/mac/agent_natasha/task_0f45344fd43144f592b1654c70f62ce5-lease_a7df1b07ba9d415697",
+        "merge_status": "already_in_base",
+        "note": "c75afa6 is an ancestor of origin/main (20afa9ef); git merge --no-ff reported 'Already up to date'. Child ancestry verified via git log."
+      }
     ]
   },
-
+  "dream_repair": {
+    "fingerprint": "dreamrepair:0a31730933c4034703681e5fdca2f4e4",
+    "kind": "failure_pattern",
+    "confidence": "low",
+    "verdict": "NOT_ACTIONABLE",
+    "evidence_gap": "Single low-confidence memory record (mem_469abe0bd230435e988a2ebe4d6928eb) generated from a stale/incorrect fleet summary. Actual repo state has correct freeze annotations, ADR, and passing tests. No source repair is warranted.",
+    "child_findings": {
+      "source_files_checked": [
+        "src/mac/ui/app.ts",
+        "src/mac/ui/app.js",
+        "src/mac/ui/dashboard_api.ts",
+        "src/mac/ui/dashboard_api.js",
+        "docs/adr/0010-fleet-ide-cutover-parity-matrix.md"
+      ],
+      "freeze_markers_present": true,
+      "adr_0010_exists": true,
+      "freeze_guard_tests_passed": "13/13",
+      "ui_tests_passed": "76/76"
+    }
+  },
+  "tests": {
+    "command": "bash scripts/run-contract-tests.sh",
+    "status": "passed",
+    "detail": "5672 passed, 21 skipped, 5 warnings in 325.30s"
+  },
+  "codegraph": {
+    "init": "codegraph init completed (39,130 nodes, 128,146 edges)",
+    "affected_files": ["mac-evidence.json"],
+    "impact": "mac-evidence.json is a data file; codegraph affected reports no test files affected. No Python public APIs modified."
+  },
+  "repo": {
+    "head_sha": "20afa9ef42ca40ada80e4a887ff3957156b9f9ca",
+    "pushed": false,
+    "dirty": false,
+    "files_changed": ["mac-evidence.json"]
+  },
   "assumptions": [
-    "The worktree baseline already had OPENCLAW_IMAGE_REVISION=\"c2ec8a61a7b1\" (a commit hash), not \"8\" as described in the task; the task description was written against an older version of the repo. The intent — triggering a fresh image build for mac_image_generate — is satisfied by bumping to \"9\".",
-    "Pre-existing test failures in the full suite are unrelated to this change and were present before any modifications.",
-    "evidence_type=repo_change is correct per the repository contract.",
-    "The deterministic finalizer will handle rebasing, pushing, and publication."
+    "Child commit c75afa6 was already merged into origin/main before this integration task ran; git ancestry verified via git merge-base and git log.",
+    "Integration branch was set to origin/main (20afa9ef) as the task base sha matches origin/main HEAD.",
+    "The dream-cycle failure pattern (dreamrepair:0a31730933c4034703681e5fdca2f4e4) is a false positive confirmed by the child investigation task.",
+    "Push and PR creation are delegated to the deterministic host finalizer per the MAC executor policy."
   ]
 }
