@@ -1983,6 +1983,7 @@ def test_git_finalizer_blocks_when_canonical_remote_is_missing(tmp_path, monkeyp
     ws.mkdir()
     _install_fake_codegraph(tmp_path, monkeypatch)
     monkeypatch.setenv("MAC_TASK_REPO_WORKTREE", str(work))
+    monkeypatch.delenv("MAC_TASK_CANONICAL_REMOTE", raising=False)
     # No canonical_remote_url or prepared canonical URL: fail closed.
     task = {
         "id": "t-no-remote",

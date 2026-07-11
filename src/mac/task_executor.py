@@ -2232,7 +2232,7 @@ def _repository_contract_canonical_branch(task: Dict[str, Any]) -> str:
     branch = str(runtime.get("repository_canonical_branch") or "").strip()
     if branch:
         return branch
-    return os.environ.get("MAC_TASK_REPO_DEFAULT_BRANCH", "").strip()
+    return ""
 
 
 def _repository_publication_remote(task: Dict[str, Any]) -> str:
@@ -3135,7 +3135,7 @@ def run_deterministic_git_finalizer(task_workspace: Path, task: Dict[str, Any]) 
         canonical_sync = sync_worktree_with_canonical(
             worktree_path,
             _repository_publication_remote(task),
-            _repository_contract_canonical_branch(task),
+            _repository_contract_canonical_branch(task) or os.environ.get("MAC_TASK_REPO_DEFAULT_BRANCH", "").strip(),
             timeout=phase.remaining,
         )
         if canonical_sync.get("status") == "rebased":
@@ -3216,7 +3216,7 @@ def run_deterministic_git_finalizer(task_workspace: Path, task: Dict[str, Any]) 
     bootstrap_ok = bootstrap is None or bootstrap.get("returncode") == 0
     tests_ok = tests is None or tests.get("returncode") == 0
     canonical_remote_raw = _repository_publication_remote(task)
-    canonical_branch = _repository_contract_canonical_branch(task)
+    canonical_branch = _repository_contract_canonical_branch(task) or os.environ.get("MAC_TASK_REPO_DEFAULT_BRANCH", "").strip()
     prepared_base_sha = _repository_prepared_base(task)
     lease_id = _repository_lease_id(task)
     destination_branch = branch if branch != "HEAD" else ""
