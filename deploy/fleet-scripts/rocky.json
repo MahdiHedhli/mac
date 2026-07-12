@@ -1,0 +1,146 @@
+{
+  "_comment": "Sample deploy manifest fragment for a Rocky Linux fleet node. Placeholder values only — no real hostnames, IPs, agent names, or credentials. This file documents the schema written by deploy-mac-fleet.sh to ~/.mac/logs/deploy-manifest-<timestamp>-post.json. See deploy/fleet-scripts/README.md.",
+  "schema_version": 1,
+  "stage": "post",
+  "generated_at": "2026-01-01T00:00:00Z",
+  "agent": "<agent-name>",
+  "os_kind": "linux",
+  "deploy": {
+    "timestamp": "20260101T000000Z",
+    "mac_git_rev": "<git-sha>",
+    "mac_git_url": "https://github.com/<owner>/<repo>",
+    "mac_git_branch": "main",
+    "log": "/home/<user>/.mac/logs/deploy-20260101T000000Z.log",
+    "hermes_slack_home_channel_name": null,
+    "hermes_gateway_model": "<provider>/<model>",
+    "hermes_gateway_provider": "custom",
+    "hermes_gateway_base_url_configured": true,
+    "hub_url": "http://<hub-agent>.<internal-domain>:<port>",
+    "control_bind_host": "0.0.0.0",
+    "worker_mode": "heartbeat",
+    "worker_capabilities": [
+      "ops",
+      "python"
+    ],
+    "worker_allowed_projects": [],
+    "worker_required_metadata_configured": false,
+    "worker_require_canary": "true",
+    "supervisor_requested": "auto",
+    "supervisor_selected": "systemd",
+    "shared_services_manager_agent": "<hub-agent>",
+    "qdrant": {
+      "install": "auto",
+      "required": "1",
+      "url_configured": true,
+      "port": "6333",
+      "image": "docker.io/qdrant/qdrant:latest",
+      "memory_limit": "2g"
+    },
+    "firecrawl": {
+      "install": "auto",
+      "required": "1",
+      "url_configured": true,
+      "port": "3002"
+    },
+    "webdav": {
+      "enabled": null,
+      "install": "auto",
+      "url": null,
+      "bind_addr": null,
+      "port": null,
+      "root_configured": false,
+      "public_path": "/artifacts/"
+    },
+    "network": {
+      "provider": "none",
+      "install": "auto",
+      "hostname_prefix": "",
+      "mesh_ip": null,
+      "mesh_hostname": null,
+      "tailscale": {
+        "auth_key_env": "MAC_DEPLOY_TAILSCALE_AUTH_KEY",
+        "auth_key_configured": false
+      },
+      "headscale": {
+        "manage": null,
+        "login_server": null,
+        "health_url": null,
+        "fleet_url": null,
+        "preauth_key_env": null,
+        "preauth_key_source": null,
+        "preauth_key_configured": false
+      }
+    }
+  },
+  "paths": {
+    "mac_home": "/home/<user>/.mac",
+    "source": "/home/<user>/.mac/src/mac",
+    "mac_venv": "/home/<user>/.mac/venv",
+    "hermes_agent": "/home/<user>/.mac/src/mac/src/mac/_hermes",
+    "env_file": "/home/<user>/.mac/.env",
+    "hermes_runtime_context": "/home/<user>/.hermes/mac-runtime-context.json",
+    "hermes_runtime_markdown": "/home/<user>/.hermes/mac-runtime-context.md"
+  },
+  "python": {
+    "selected": "/home/<user>/.mac/venv/bin/python",
+    "selected_version": "3.12.x",
+    "mac_venv_version": "3.12.x",
+    "hermes_venv_version": "3.12.x"
+  },
+  "artifacts": {
+    "mac_source": {
+      "path": "/home/<user>/.mac/src/mac",
+      "exists": true,
+      "size_bytes": null
+    },
+    "mac_database": {
+      "path": "/home/<user>/.mac/mac.db",
+      "exists": true,
+      "size_bytes": null
+    },
+    "hermes_agent": {
+      "path": "/home/<user>/.mac/src/mac/src/mac/_hermes",
+      "exists": true,
+      "size_bytes": null
+    },
+    "hermes_state": {
+      "path": "/home/<user>/.hermes",
+      "exists": true,
+      "size_bytes": null
+    }
+  },
+  "services": {
+    "mac": {
+      "active": true,
+      "status": "running"
+    },
+    "mac-agent": {
+      "active": true,
+      "status": "running"
+    },
+    "mac-hermes": {
+      "active": true,
+      "status": "running"
+    },
+    "qdrant": {
+      "active": true,
+      "status": "running"
+    },
+    "firecrawl": {
+      "active": true,
+      "status": "running"
+    }
+  },
+  "backups": {
+    "source": "/home/<user>/.mac/backups/mac-source-<timestamp>.tar.gz",
+    "mac_venv": "/home/<user>/.mac/backups/mac-venv-<timestamp>.tar.gz",
+    "hermes_agent": "/home/<user>/.mac/backups/hermes-agent-<timestamp>.tar.gz",
+    "mac_unit": "/home/<user>/.mac/backups/mac.service-<timestamp>",
+    "hermes_unit": "/home/<user>/.mac/backups/mac-hermes.service-<timestamp>",
+    "mac_agent_unit": "/home/<user>/.mac/backups/mac-agent.service-<timestamp>",
+    "mac_plist": null,
+    "hermes_plist": null,
+    "mac_agent_plist": null
+  },
+  "rollback": "/home/<user>/.mac/logs/rollback-latest.sh"
+}
