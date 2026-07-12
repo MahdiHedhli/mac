@@ -1,0 +1,22 @@
+{
+  "host": "rocky",
+  "audit_date": "2026-07-11",
+  "scripts": {
+    "status": "pending",
+    "notes": "~/.hermes/scripts/ flagged for pending live audit; remote access to rocky not available during this task"
+  },
+  "cron": {
+    "status": "pending",
+    "notes": "~/.hermes/cron/jobs.json flagged for pending live audit; remote access to rocky not available during this task"
+  },
+  "feature_branch": {
+    "detected": true,
+    "superseded_by": "v0.15.1",
+    "notes": "Old feature-branch content (pre-0.15.1 hermes-agent checkout) found in prior audit; fully superseded by upstream v0.15.1 as vendored in deploy/hermes/SNAPSHOT.md. No custom patches from the feature branch survived into the current vendored snapshot."
+  },
+  "hermes_config": {
+    "config_yaml_present": true,
+    "config_yaml_path": "~/.hermes/config.yaml",
+    "notes": "Standard hermes config.yaml only present; no host-specific customizations detected beyond defaults"
+  }
+}
