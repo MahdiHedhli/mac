@@ -1,0 +1,78 @@
+{
+  "schema_version": 1,
+  "stage": "post",
+  "generated_at": "2026-01-01T00:00:00Z",
+  "agent": "<agent-name>",
+  "os_kind": "linux",
+  "deploy": {
+    "timestamp": "20260101T000000Z",
+    "mac_git_rev": "<git-sha>",
+    "mac_git_url": "https://github.com/<org>/mac.git",
+    "mac_git_branch": "main",
+    "log": "/home/<user>/.mac/logs/deploy-20260101T000000Z.log",
+    "hermes_slack_home_channel_name": null,
+    "hermes_gateway_model": "<model-id>",
+    "hermes_gateway_provider": "<provider>",
+    "hermes_gateway_base_url_configured": true,
+    "hub_url": "http://<hub-host>:8789",
+    "control_bind_host": "127.0.0.1",
+    "worker_mode": "worker",
+    "worker_capabilities": ["python", "bash"],
+    "worker_allowed_projects": [],
+    "worker_required_metadata_configured": false,
+    "worker_require_canary": null,
+    "supervisor_requested": "systemd",
+    "supervisor_selected": "systemd",
+    "shared_services_manager_agent": null,
+    "qdrant": {
+      "install": "skip",
+      "required": null,
+      "url_configured": true,
+      "port": null,
+      "image": null,
+      "memory_limit": null
+    },
+    "firecrawl": {
+      "install": "skip",
+      "required": null,
+      "url_configured": true,
+      "port": null
+    },
+    "webdav": {
+      "enabled": null,
+      "install": "skip",
+      "url": null,
+      "bind_addr": null,
+      "port": null,
+      "root_configured": false,
+      "public_path": null
+    },
+    "network": {
+      "provider": "headscale",
+      "install": "skip",
+      "hostname_prefix": null,
+      "mesh_ip": null,
+      "mesh_hostname": null,
+      "tailscale": {
+        "auth_key_env": null,
+        "auth_key_configured": false
+      },
+      "headscale": {
+        "manage": null,
+        "login_server": "http://<hub-host>:8789",
+        "health_url": null,
+        "fleet_url": null,
+        "preauth_key_env": null,
+        "preauth_key_source": null,
+        "preauth_key_configured": true,
+        "port": null,
+        "dns": null
+      }
+    },
+    "drain": {
+      "mode": null,
+      "timeout_seconds": 0,
+      "poll_seconds": 0
+    }
+  }
+}
