@@ -1,0 +1,1467 @@
+"""Contract tests for MAC's stock OpenClaw/OpenShell gateway deployment."""
+
+from __future__ import annotations
+
+import json
+import os
+from pathlib import Path
+import subprocess
+
+
+ROOT = Path(__file__).resolve().parents[1]
+OPENCLAW_DIR = ROOT / "deploy" / "openclaw"
+INSTALLER = OPENCLAW_DIR / "install-openclaw-gateway.sh"
+CONTAINERFILE = OPENCLAW_DIR / "OpenClaw.Containerfile"
+POLICY = OPENCLAW_DIR / "openclaw-policy.yaml"
+DEPLOY = ROOT / "deploy" / "deploy-mac-fleet.sh"
+FLEET_CONFIG = ROOT / "deploy" / "fleet" / "config.yaml"
+SYSTEMD_UNIT = ROOT / "deploy" / "systemd" / "mac-openclaw-gateway.service"
+
+
+def test_mac_continuity_plugin_mirrors_fleet_conversation_to_home_channel() -> None:
+    """The conversation-mirroring feature: gated by the mirror_fleet_conversation
+    flag, summarized via the gateway model, delivered through the sanctioned
+    OpenClaw human-message outbox to the home channel."""
+    plugin = (OPENCLAW_DIR / "plugins" / "mac-continuity" / "index.js").read_text(
+        encoding="utf-8"
+    )
+    # Gated by the config flag (natural-language toggle wires through the LLM
+    # + mac_config_flag_set, so the flag name must be exactly this).
+    assert '"mirror_fleet_conversation"' in plugin
+    assert "mirrorFlagEnabled" in plugin
+    # Summarized by the gateway's own model (the "translator").
+    assert "/v1/chat/completions" in plugin
+    # Delivered via the OpenClaw human-message outbox to the home channel — never
+    # a direct provider SDK (that would bypass the gateway identity/lease).
+    assert "/communication/deliveries" in plugin
+    assert "MAC_OPENCLAW_HOME_CHANNEL" in plugin
+    # Mirroring is hooked into the peer bridge after the reply is published.
+    assert "mirrorExchangeToHomeChannel" in plugin
+    # The set-flag tool teaches the LLM the on/off phrases.
+    assert "let me know what you guys are talking about" in plugin
+
+
+def _seed_hermes_identity(home: Path, name: str = "Test Agent") -> None:
+    hermes = home / ".hermes"
+    memories = hermes / "memories"
+    memories.mkdir(parents=True)
+    (hermes / "SOUL.md").write_text(f"# {name}\n\nDistinct test soul.\n", encoding="utf-8")
+    (memories / "USER.md").write_text("# User\n\nLearn preferences from evidence.\n", encoding="utf-8")
+    (memories / "MEMORY.md").write_text("# Memory\n\nContinuity seed.\n", encoding="utf-8")
+
+
+def test_stock_openclaw_artifacts_are_pinned_and_do_not_invoke_nemoclaw() -> None:
+    assert INSTALLER.stat().st_mode & 0o111
+    container = CONTAINERFILE.read_text(encoding="utf-8")
+    installer = INSTALLER.read_text(encoding="utf-8")
+    assert "ghcr.io/openclaw/openclaw:2026.6.11@sha256:" in container
+    assert 'OPENCLAW_SLACK_PLUGIN_VERSION="2026.6.11"' in container
+    assert 'ARG MAC_OPENCLAW_IMAGE_REVISION=' in container
+    assert "/etc/mac-openclaw-image-revision" in container
+    # OpenShell's sandbox supervisor creates an isolated network namespace
+    # inside the image and fails closed when no trusted `ip` helper exists.
+    assert "apt-get install -y --no-install-recommends" in container
+    # OpenShell prerequisites plus a baked-in dev toolchain (OpenShell forbids
+    # container root, so runtime apt is unavailable — tools must ship in the
+    # image; user-scoped pip/venv installs go to the writable home).
+    for pkg in ("bash iproute2", "python3", "python3-pip", "build-essential", "git"):
+        assert pkg in container
+    # PEP 668: let the agent pip install --user in this throwaway dev sandbox.
+    # The image ENV only reaches the gateway's own process, not OpenShell exec
+    # contexts (the agent's tool runs, ad-hoc exec), so removing Debian's
+    # EXTERNALLY-MANAGED marker is what actually makes `pip install --user`
+    # work in every context — env-independent.
+    assert "PIP_BREAK_SYSTEM_PACKAGES=1" in container
+    assert "rm -f /usr/lib/python3*/EXTERNALLY-MANAGED" in container
+    assert (
+        "COPY deploy/verify-bash-contract.sh "
+        "/usr/local/bin/mac-verify-bash-contract" in container
+    )
+    assert container.count("/usr/local/bin/mac-verify-bash-contract") >= 2
+    assert "RUN /bin/bash -c" in container
+    assert '"npm:@openclaw/slack@${OPENCLAW_SLACK_PLUGIN_VERSION}"' in container
+    assert 'OPENCLAW_VERSION="2026.6.11"' in installer
+    assert 'OPENCLAW_IMAGE_REVISION="12"' in installer
+    assert 'OPENCLAW_IMAGE="localhost/mac-openclaw:${OPENCLAW_VERSION}-mac.${OPENCLAW_IMAGE_REVISION}"' in installer
+    assert "/Applications/Docker.app/Contents/Resources/bin/docker" in installer
+    assert 'docker_bin="$(find_docker)"' in installer
+    assert 'docker_path="$(dirname "$docker_bin"):$PATH"' in installer
+    assert 'PATH="$docker_path" "$docker_bin" build --pull' in installer
+    assert 'BUILD_CONTEXT="${MAC_OPENCLAW_BUILD_CONTEXT:-$MAC_SRC}"' in installer
+    assert '"$BUILD_CONTEXT"' in installer
+    assert "USER sandbox" in container
+    assert "install -m 0644 -o sandbox -g sandbox /dev/null /home/sandbox/.profile" in container
+    assert "install -m 0644 -o sandbox -g sandbox /dev/null /home/sandbox/.bashrc" in container
+    assert "nemoclaw gateway" not in container.lower()
+    assert "/nemoclaw" not in container.lower()
+    # The cutover audit must name the legacy service to prove it is inactive,
+    # but the stock installer must never execute a NemoClaw binary.
+    assert "/usr/local/bin/nemoclaw" not in installer.lower()
+    assert "exec nemoclaw" not in installer.lower()
+    assert 'image_revision" = "$OPENCLAW_IMAGE_REVISION"' in installer
+    assert installer.count("/bin/bash --noprofile --norc -c") >= 2
+    assert "/usr/local/bin/mac-verify-bash-contract" in installer
+    assert "/usr/local/bin/node --input-type=module" in installer
+    assert "/usr/bin/node --input-type=module" not in installer
+    assert "migrate-hermes-continuity.py" in installer
+    assert "apply-cron-plan.mjs" in container
+    assert "curiosity-sidecar.py /usr/local/bin/curiosity" in container
+    assert "/opt/mac-openclaw/plugins/mac-continuity" in container
+
+
+def test_openclaw_policy_is_deny_by_default_and_narrowly_allows_required_services() -> None:
+    text = POLICY.read_text(encoding="utf-8")
+    assert "run_as_user: sandbox" in text
+    read_only, read_write = text.split("  read_write:", maxsplit=1)
+    assert "/home/sandbox/.config/mac-openclaw" not in read_only
+    assert "/home/sandbox/.config/mac-openclaw" in read_write
+    assert "- /sandbox" in read_write
+    # The agent's home is writable so it can build a dev environment (pip
+    # --user / venvs / git checkouts) as the non-root sandbox user.
+    assert "- /home/sandbox\n" in read_write
+    assert "- /home/sandbox\n" not in read_only
+    # Curated developer package-repo egress — enables install/build while the
+    # deny-by-default guard still blocks every other host.
+    for repo in ("pypi.org", "files.pythonhosted.org", "github.com",
+                 "download.pytorch.org", "developer.download.nvidia.com"):
+        assert f"host: {repo}" in text
+    assert "dev-repos" in text
+    # OpenShell's proxy is per-binary; the dev-repos egress must allowlist the
+    # tools that fetch (pip runs as python3, git via its remote-https helper).
+    assert "/usr/bin/python3" in text
+    assert "/usr/lib/git-core/git-remote-https" in text
+    assert "__MAC_ROUTER_HOST__" in text
+    assert "__MAC_ROUTER_PORT__" in text
+    # Hub-local gateways reach the hub via OpenShell's host-bridge alias (the
+    # installer rewrites the loopback hub URL to it); the mac-router policy must
+    # allow node's egress to that alias too, or the peer bridge silently breaks
+    # on the hub node ("Request was cancelled").
+    assert "host: host.openshell.internal" in text
+    for host in (
+        "slack.com",
+        "api.slack.com",
+        "hooks.slack.com",
+        "wss-primary.slack.com",
+        "wss-backup.slack.com",
+    ):
+        assert f"host: {host}" in text
+    assert "protocol: websocket" in text
+    assert "host: api.telegram.org" in text
+    assert 'path: "/bot*/**"' in text
+    assert 'path: "/file/bot*/**"' in text
+    assert "host: '*'" not in text
+    assert "0.0.0.0/0" not in text
+    for method in ("GET", "POST", "PUT", "PATCH", "DELETE"):
+        assert f"method: {method}" in text
+
+
+def test_prepare_rewrites_host_loopback_to_openshell_alias(tmp_path: Path) -> None:
+    home = tmp_path / "home"
+    mac_home = home / ".mac"
+    home.mkdir()
+    _seed_hermes_identity(home)
+    env = {
+        "PATH": os.environ.get("PATH", "/usr/bin:/bin"),
+        "HOME": str(home),
+        "MAC_HOME": str(mac_home),
+        "MAC_SRC": str(ROOT),
+        "MAC_OPENSHELL_BIN": "/bin/true",
+        "MAC_OPENCLAW_DRY_RUN": "1",
+        "MAC_OPENCLAW_AGENT_ID": "agent_hub",
+        "MAC_OPENCLAW_INSTANCE_ID": "hermes_hub",
+        "MAC_OPENCLAW_ROUTER_URL": "http://127.0.0.1:8789/v1",
+        "MAC_OPENCLAW_CONTROL_URL": "http://localhost:8789",
+        "MAC_OPENCLAW_ROUTER_API_KEY": "test-token",
+        "MAC_OPENCLAW_MODEL": "test/model",
+        "MAC_OPENCLAW_FLEET_NAME": "test",
+    }
+    subprocess.run(
+        [str(INSTALLER), "prepare"],
+        env=env,
+        text=True,
+        capture_output=True,
+        check=True,
+        timeout=20,
+    )
+    managed = mac_home / "openclaw" / "managed"
+    runtime = (managed / "runtime.env").read_text(encoding="utf-8")
+    config = (managed / "openclaw.json").read_text(encoding="utf-8")
+    policy = (mac_home / "openclaw" / "openclaw-policy.yaml").read_text(encoding="utf-8")
+    assert "MAC_OPENCLAW_CONTROL_URL=http://host.openshell.internal:8789" in runtime
+    assert "http://host.openshell.internal:8789/v1" in config
+    assert "host: host.openshell.internal" in policy
+    assert "127.0.0.1:8789" not in runtime
+    assert "localhost:8789" not in runtime
+
+
+def test_stuck_session_recovery_patch_is_wired_exact_and_fail_closed(
+    tmp_path: Path,
+) -> None:
+    """keep_lane fix (task_b6315ed0): the image build patches OpenClaw's
+    stuck-session recovery so a terminal last-progress reason (run:completed /
+    embedded_run:ended — what the detector logs as terminalProgressStale) with
+    queued work reclaims the lane instead of looping keep_lane forever. The
+    patcher must be exact-match, idempotent, and fail the build on upstream
+    drift rather than silently dropping the fix."""
+    patcher = OPENCLAW_DIR / "patches" / "patch-stuck-session-recovery.py"
+    container = CONTAINERFILE.read_text(encoding="utf-8")
+    # Wired into the image build, applied as root before USER sandbox.
+    assert (
+        "COPY deploy/openclaw/patches/patch-stuck-session-recovery.py" in container
+    )
+    assert (
+        "RUN python3 /opt/mac-openclaw/patches/patch-stuck-session-recovery.py"
+        in container
+    )
+    assert container.index("patch-stuck-session-recovery.py") < container.index(
+        "USER sandbox"
+    )
+
+    import importlib.util
+
+    spec = importlib.util.spec_from_file_location("stuck_patch", patcher)
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+
+    # Patches the verbatim upstream function (surrounding bundle context
+    # included to prove exact-match replacement, not whole-file rewrite).
+    target = tmp_path / "diagnostic-stuck-session-recovery.runtime-test.js"
+    target.write_text(
+        "const recoveriesInFlight = new Set();\n"
+        + mod.ORIGINAL
+        + "\nexport { recoverStuckDiagnosticSession };\n",
+        encoding="utf-8",
+    )
+    assert mod.patch_file(str(target)) == "patched"
+    patched = target.read_text(encoding="utf-8")
+    assert 'reason === "run:completed"' in patched
+    assert 'reason === "embedded_run:ended"' in patched
+    assert "task_b6315ed0" in patched
+    # The age fallback survives for genuinely idle wedges.
+    assert "lastProgressAgeMs >= params.staleAbortMs" in patched
+    # Idempotent on a second pass.
+    assert mod.patch_file(str(target)) == "already-patched"
+
+    # Fail-closed: upstream drift must abort the build, not skip the fix.
+    drifted = tmp_path / "drifted.js"
+    drifted.write_text(
+        "function isActiveRunProgressStale(params) { return false; }\n",
+        encoding="utf-8",
+    )
+    try:
+        mod.patch_file(str(drifted))
+    except SystemExit as exc:
+        assert "upstream changed" in str(exc)
+    else:
+        raise AssertionError("patcher must fail on drifted upstream source")
+
+
+def test_installer_consolidates_agent_geek_knobs_and_plugin_reports_them(
+    tmp_path: Path,
+) -> None:
+    """Config consolidation (task_dfdf6ea9): the installer renders ONE on-host
+    agent-config.yaml with the non-secret deploy knobs, runtime.env carries the
+    same knobs into the sandbox (including the home channel the mirror needs),
+    and the plugin self-reports the document to the hub at startup so
+    `mac agent config show <agent>` has a single fleet-wide place to look."""
+    home = tmp_path / "home"
+    mac_home = home / ".mac"
+    home.mkdir()
+    _seed_hermes_identity(home)
+    env = {
+        "PATH": os.environ.get("PATH", "/usr/bin:/bin"),
+        "HOME": str(home),
+        "MAC_HOME": str(mac_home),
+        "MAC_SRC": str(ROOT),
+        "MAC_OPENSHELL_BIN": "/bin/true",
+        "MAC_OPENCLAW_DRY_RUN": "1",
+        "MAC_OPENCLAW_AGENT_ID": "agent_knobs",
+        "MAC_OPENCLAW_INSTANCE_ID": "hermes_knobs",
+        "MAC_OPENCLAW_ROUTER_URL": "http://10.0.0.9:8789/v1",
+        "MAC_OPENCLAW_CONTROL_URL": "http://10.0.0.9:8789",
+        "MAC_OPENCLAW_ROUTER_API_KEY": "test-token",
+        "MAC_OPENCLAW_MODEL": "test/model",
+        "MAC_OPENCLAW_FLEET_NAME": "test",
+        "MAC_OPENCLAW_HOME_CHANNEL": "channel:C0TEST",
+    }
+    subprocess.run(
+        [str(INSTALLER), "prepare"],
+        env=env,
+        text=True,
+        capture_output=True,
+        check=True,
+        timeout=20,
+    )
+    # Consolidated on-host document.
+    summary = (mac_home / "openclaw" / "agent-config.yaml").read_text(
+        encoding="utf-8"
+    )
+    assert "schema: mac.agent_deploy_config.v1" in summary
+    assert "agent_id: agent_knobs" in summary
+    assert "image: localhost/mac-openclaw:" in summary
+    assert "sandbox: mac-openclaw-knobs" in summary
+    assert "home_channel: channel:C0TEST" in summary
+    assert "default: test/model" in summary
+    # No secrets in the world-readable summary.
+    assert "test-token" not in summary
+    # runtime.env now carries the knobs into the sandbox process env —
+    # including the home channel, whose omission silently killed the
+    # conversation mirror on reinstall.
+    runtime = (mac_home / "openclaw" / "managed" / "runtime.env").read_text(
+        encoding="utf-8"
+    )
+    assert "MAC_OPENCLAW_HOME_CHANNEL=channel:C0TEST" in runtime
+    assert "MAC_OPENCLAW_IMAGE=localhost/mac-openclaw:" in runtime
+    assert "MAC_OPENCLAW_SANDBOX=mac-openclaw-knobs" in runtime
+    assert "MAC_OPENCLAW_GATEWAY_HOST=" in runtime
+    # The plugin self-reports the same document to the hub at startup.
+    plugin = (OPENCLAW_DIR / "plugins" / "mac-continuity" / "index.js").read_text(
+        encoding="utf-8"
+    )
+    assert "reportDeployConfig" in plugin
+    assert '"/deploy-config"' in plugin
+    assert "mac.agent_deploy_config.v1" in plugin
+    # Never ship the router key in the reported document.
+    assert "token: cfg.token" not in plugin.split("reportDeployConfig", 1)[1].split(
+        "function mutateMood", 1
+    )[0]
+
+
+def test_workspace_context_routes_agent_coordination_over_agentbus(
+    tmp_path: Path,
+) -> None:
+    """Inter-agent coordination goes over the authenticated AgentBus peer
+    bridge (task_f7fdadf9), with Slack reserved for humans: the generated
+    AGENTS.md must teach the agent to use mac_agent_send instead of
+    @mentioning peers in channels, while still leading with SOUL.md
+    authority (the personality-flattening guard)."""
+    home = tmp_path / "home"
+    mac_home = home / ".mac"
+    home.mkdir()
+    _seed_hermes_identity(home)
+    env = {
+        "PATH": os.environ.get("PATH", "/usr/bin:/bin"),
+        "HOME": str(home),
+        "MAC_HOME": str(mac_home),
+        "MAC_SRC": str(ROOT),
+        "MAC_OPENSHELL_BIN": "/bin/true",
+        "MAC_OPENCLAW_DRY_RUN": "1",
+        "MAC_OPENCLAW_AGENT_ID": "agent_bus",
+        "MAC_OPENCLAW_INSTANCE_ID": "hermes_bus",
+        "MAC_OPENCLAW_ROUTER_URL": "http://10.0.0.9:8789/v1",
+        "MAC_OPENCLAW_CONTROL_URL": "http://10.0.0.9:8789",
+        "MAC_OPENCLAW_ROUTER_API_KEY": "test-token",
+        "MAC_OPENCLAW_MODEL": "test/model",
+        "MAC_OPENCLAW_FLEET_NAME": "test",
+    }
+    subprocess.run(
+        [str(INSTALLER), "prepare"],
+        env=env,
+        text=True,
+        capture_output=True,
+        check=True,
+        timeout=20,
+    )
+    context = (mac_home / "openclaw" / "workspace" / "AGENTS.md").read_text(
+        encoding="utf-8"
+    )
+    # SOUL.md stays authoritative — coordination guidance must not displace it.
+    assert "SOUL.md" in context
+    assert context.index("SOUL.md") < context.index("mac_agent_send")
+    # The coordination contract itself.
+    assert "use AgentBus, not Slack" in context
+    assert "mac_agent_send" in context
+    assert "reply over the bus" in context
+    assert "ONE consolidated answer" in context
+    assert "mirror_fleet_conversation" in context
+
+
+def test_mac_continuity_plugin_registers_runtime_hook_and_tools() -> None:
+    plugin = (OPENCLAW_DIR / "plugins" / "mac-continuity" / "index.js").as_uri()
+    script = f"""
+      const mod = await import({json.dumps(plugin)});
+      const hooks = new Map();
+      const tools = new Map();
+      globalThis.fetch = async () => ({{
+        ok: true,
+        json: async () => ({{
+          mood_prompt: "Current mood: warm",
+          memories: [{{summary: "durable fact", score: 0.9}}],
+        }}),
+      }});
+      const api = {{
+        pluginConfig: {{maxMemories: 5, timeoutMs: 1000}},
+        logger: {{warn: () => {{}}}},
+        on: (name, handler) => hooks.set(name, handler),
+        registerTool: (tool) => tools.set(tool.name, tool),
+      }};
+      mod.default.register(api);
+      if (!hooks.has("before_prompt_build")) process.exit(2);
+      if (!["mac_memory_recall", "mac_memory_store", "mac_mood_current", "mac_mood_set", "mac_mood_clear", "mac_fleet_status", "mac_agent_send", "mac_agent_inbox", "mac_config_flag_list", "mac_config_flag_set", "mac_config_flag_clear", "mac_image_generate", "curiosity_candidate_submit", "curiosity_candidates_list", "curiosity_abuse_frame"].every((name) => tools.has(name))) process.exit(3);
+      const result = await hooks.get("before_prompt_build")({{prompt: "what matters?"}});
+      if (!result.prependContext.includes("Current mood: warm")) process.exit(4);
+      if (!result.prependContext.includes("durable fact")) process.exit(5);
+    """
+    env = {
+        **os.environ,
+        "MAC_OPENCLAW_AGENT_ID": "agent_test",
+        "MAC_OPENCLAW_CONTROL_URL": "http://hub:8789",
+        "MAC_OPENCLAW_ROUTER_API_KEY": "test-token",
+    }
+    subprocess.run(
+        ["node", "--input-type=module", "--eval", script],
+        env=env,
+        check=True,
+        text=True,
+        capture_output=True,
+        timeout=10,
+    )
+
+
+def test_mac_agent_send_uses_authenticated_agentbus_not_openclaw_session_visibility() -> None:
+    plugin = (OPENCLAW_DIR / "plugins" / "mac-continuity" / "index.js").as_uri()
+    script = f"""
+      const mod = await import({json.dumps(plugin)});
+      const tools = new Map();
+      const requests = [];
+      globalThis.fetch = async (url, opts = {{}}) => {{
+        const path = new URL(String(url)).pathname;
+        requests.push({{path, method: opts.method || "GET", body: opts.body ? JSON.parse(opts.body) : null}});
+        if (path === "/agents") return {{ok: true, json: async () => ([{{id: "agent_rocky", name: "rocky"}}])}};
+        if (path === "/agentbus") return {{ok: true, json: async () => ({{stream: {{id: "bus_1"}}}})}};
+        throw new Error(`unexpected URL ${{url}}`);
+      }};
+      const api = {{
+        pluginConfig: {{}}, logger: {{warn: () => {{}}, info: () => {{}}}},
+        on: () => {{}}, registerTool: (tool) => tools.set(tool.name, tool),
+      }};
+      mod.default.register(api);
+      const result = await tools.get("mac_agent_send").execute("call", {{
+        recipient: "rocky", message: "coordinate directly", timeoutSeconds: 0,
+      }});
+      const sent = requests.find((item) => item.path === "/agentbus");
+      if (!sent || sent.method !== "POST") process.exit(2);
+      if (sent.body.sender_agent_id !== "agent_natasha") process.exit(3);
+      if (sent.body.recipient_agent_id !== "agent_rocky") process.exit(4);
+      if (sent.body.topic !== "peer.message.v1") process.exit(5);
+      if (sent.body.payload.schema !== "mac.agent.peer_message.v1") process.exit(6);
+      const output = JSON.parse(result.content[0].text);
+      if (output.status !== "queued" || output.stream_id !== "bus_1") process.exit(7);
+    """
+    env = {
+        **os.environ,
+        "MAC_OPENCLAW_AGENT_ID": "agent_natasha",
+        "MAC_OPENCLAW_CONTROL_URL": "http://hub:8789",
+        "MAC_OPENCLAW_ROUTER_API_KEY": "bound-agent-token",
+    }
+    subprocess.run(
+        ["node", "--input-type=module", "--eval", script],
+        env=env,
+        check=True,
+        text=True,
+        capture_output=True,
+        timeout=10,
+    )
+
+
+def test_mac_peer_bridge_turns_authenticated_inbound_stream_into_correlated_reply(
+    tmp_path: Path,
+) -> None:
+    plugin = (OPENCLAW_DIR / "plugins" / "mac-continuity" / "index.js").as_uri()
+    state_dir = tmp_path / "state"
+    agent_dir = tmp_path / "agent"
+    workspace = tmp_path / "workspace"
+    script = f"""
+      const mod = await import({json.dumps(plugin)});
+      let service = null;
+      const posts = [];
+      let runs = 0;
+      const incoming = {{
+        id: "bus_in", sender_agent_id: "agent_rocky", recipient_agent_id: "agent_natasha",
+        topic: "peer.message.v1", status: "closed", created_at: "2026-07-12T00:00:00Z",
+        headers: {{correlation_id: "corr-1"}},
+      }};
+      globalThis.fetch = async (url, opts = {{}}) => {{
+        const parsed = new URL(String(url));
+        if (parsed.pathname === "/agentbus/streams") return {{ok: true, json: async () => [incoming]}};
+        if (parsed.pathname === "/agentbus/streams/bus_in/chunks") return {{ok: true, json: async () => [{{payload: {{
+          schema: "mac.agent.peer_message.v1", correlation_id: "corr-1",
+          from_agent_id: "agent_rocky", to_agent_id: "agent_natasha", message: "Can you review this?",
+        }}}}]}};
+        if (parsed.pathname === "/agentbus" && (opts.method || "GET") === "POST") {{
+          posts.push(JSON.parse(opts.body));
+          return {{ok: true, json: async () => ({{stream: {{id: "bus_reply"}}}})}};
+        }}
+        throw new Error(`unexpected URL ${{url}}`);
+      }};
+      const api = {{
+        pluginConfig: {{peerPollIntervalMs: 250, peerMaxAttempts: 2}},
+        config: {{}},
+        logger: {{warn: () => {{}}, info: () => {{}}}},
+        on: () => {{}}, registerTool: () => {{}}, registerService: (value) => {{service = value;}},
+        runtime: {{
+          config: {{current: () => ({{}})}},
+          agent: {{
+            ensureAgentWorkspace: async () => {{}},
+            resolveAgentDir: () => {json.dumps(str(agent_dir))},
+            resolveAgentWorkspaceDir: () => {json.dumps(str(workspace))},
+            resolveAgentTimeoutMs: () => 1000,
+            runEmbeddedAgent: async (params) => {{
+              runs += 1;
+              if (!params.prompt.includes("Sender: agent_rocky")) process.exit(2);
+              if (!params.prompt.includes("Can you review this?")) process.exit(3);
+              return {{payloads: [{{text: "Yes, send me the branch."}}]}};
+            }},
+          }},
+        }},
+      }};
+      mod.default.register(api);
+      if (!service || service.id !== "mac-agent-peer-bridge") process.exit(4);
+      service.start();
+      await new Promise((resolve) => setTimeout(resolve, 120));
+      service.stop();
+      if (runs !== 1) process.exit(5);
+      if (posts.length !== 1) process.exit(6);
+      if (posts[0].topic !== "peer.reply.v1") process.exit(7);
+      if (posts[0].recipient_agent_id !== "agent_rocky") process.exit(8);
+      if (posts[0].payload.correlation_id !== "corr-1") process.exit(9);
+      if (posts[0].payload.reply !== "Yes, send me the branch.") process.exit(10);
+    """
+    env = {
+        **os.environ,
+        "OPENCLAW_STATE_DIR": str(state_dir),
+        "MAC_OPENCLAW_AGENT_ID": "agent_natasha",
+        "MAC_OPENCLAW_CONTROL_URL": "http://hub:8789",
+        "MAC_OPENCLAW_ROUTER_API_KEY": "bound-agent-token",
+    }
+    subprocess.run(
+        ["node", "--input-type=module", "--eval", script],
+        env=env,
+        check=True,
+        text=True,
+        capture_output=True,
+        timeout=10,
+    )
+    state = json.loads((state_dir / "mac-continuity" / "peer-bridge.json").read_text())
+    assert state["processed"] == ["bus_in"]
+
+
+def test_mac_image_generate_posts_to_hub_media_router_and_writes_png() -> None:
+    # 1x1 PNG, base64 — what the hub /v1/media/image.generate returns.
+    png_b64 = (
+        "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk"
+        "+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg=="
+    )
+    plugin = (OPENCLAW_DIR / "plugins" / "mac-continuity" / "index.js").as_uri()
+    script = f"""
+      const {{readFileSync}} = await import("node:fs");
+      const mod = await import({json.dumps(plugin)});
+      const tools = new Map();
+      let captured = null;
+      globalThis.fetch = async (url, opts) => {{
+        captured = {{url: String(url), method: opts.method, body: JSON.parse(opts.body)}};
+        return {{ok: true, json: async () => ({{
+          artifacts: [{{base64: {json.dumps(png_b64)}}}],
+          provider: "nvidia", model: "black-forest-labs/flux.1-schnell",
+        }})}};
+      }};
+      const api = {{
+        pluginConfig: {{}}, logger: {{warn: () => {{}}}},
+        on: () => {{}}, registerTool: (t) => tools.set(t.name, t),
+      }};
+      mod.default.register(api);
+      const tool = tools.get("mac_image_generate");
+      if (!tool) process.exit(2);
+      const out = await tool.execute("id", {{prompt: "a red circle"}});
+      // Must hit the hub media router, NOT any nvidia endpoint directly.
+      if (!captured.url.endsWith("/v1/media/image.generate")) process.exit(3);
+      if (captured.url.includes("nvidia") || captured.url.includes("build.nvidia")) process.exit(4);
+      if (captured.body.prompt !== "a red circle") process.exit(5);
+      const payload = JSON.parse(out.content[0].text);
+      if (!payload.ok || !payload.path.endsWith(".png")) process.exit(6);
+      const bytes = readFileSync(payload.path);
+      if (bytes.length < 60 || bytes[0] !== 0x89 || bytes[1] !== 0x50) process.exit(7);
+    """
+    env = {
+        **os.environ,
+        "MAC_OPENCLAW_AGENT_ID": "agent_test",
+        "MAC_OPENCLAW_CONTROL_URL": "http://hub:8789",
+        "MAC_OPENCLAW_ROUTER_API_KEY": "test-token",
+    }
+    subprocess.run(
+        ["node", "--input-type=module", "--eval", script],
+        env=env, check=True, text=True, capture_output=True, timeout=10,
+    )
+
+
+def test_prepare_renders_valid_secret_ref_config_without_log_leaks(tmp_path: Path) -> None:
+    home = tmp_path / "home"
+    mac_home = home / ".mac"
+    openclaw_home = mac_home / "openclaw"
+    openclaw_home.mkdir(parents=True)
+    _seed_hermes_identity(home)
+    (openclaw_home / "slack_home_channels.json").write_text(
+        json.dumps(
+            [
+                {
+                    "name": "offtera",
+                    "team_id": "T123",
+                    "channel_id": "C123HOME",
+                    "channel_name": "#rockyandfriends",
+                },
+                {
+                    "name": "omgjkh",
+                    "team_id": "T456",
+                    "channel_id": "C456HOME",
+                    "channel_name": "#rockyandfriends",
+                },
+            ]
+        ),
+        encoding="utf-8",
+    )
+    secrets = (
+        "router-secret-value",
+        "xox" + "b-test-placeholder",
+        "xap" + "p-test-placeholder",
+        "123456:test-telegram-placeholder",
+        "xox" + "b-second-workspace-placeholder",
+        "xap" + "p-second-workspace-placeholder",
+    )
+    env = {
+        "PATH": os.environ.get("PATH", "/usr/bin:/bin"),
+        "HOME": str(home),
+        "MAC_HOME": str(mac_home),
+        "MAC_SRC": str(ROOT),
+        "MAC_OPENSHELL_BIN": "/bin/true",
+        "MAC_OPENCLAW_DRY_RUN": "1",
+        "MAC_OPENCLAW_AGENT_ID": "agent_test",
+        "MAC_OPENCLAW_INSTANCE_ID": "hermes_test",
+        "MAC_OPENCLAW_ROUTER_URL": "http://100.64.0.1:8789/v1",
+        "MAC_OPENCLAW_ROUTER_API_KEY": secrets[0],
+        "MAC_OPENCLAW_MODEL": "azure/anthropic/claude-sonnet-4-6",
+        "MAC_OPENCLAW_FLEET_NAME": "mac",
+        "MAC_OPENCLAW_PUBLIC_IDENTITY": "mac-hive",
+        "MAC_OPENCLAW_SLACK_ACCOUNT_ID": "offtera",
+        "MAC_OPENCLAW_SLACK_ACCOUNT_IDS": "offtera,omgjkh",
+        "MAC_OPENCLAW_HOME_CHANNEL": "rockyandfriends",
+        "MAC_OPENCLAW_SLACK_BOT_TOKEN": secrets[1],
+        "MAC_OPENCLAW_SLACK_APP_TOKEN": secrets[2],
+        "MAC_OPENCLAW_SLACK_OMGJKH_BOT_TOKEN": secrets[4],
+        "MAC_OPENCLAW_SLACK_OMGJKH_APP_TOKEN": secrets[5],
+        "MAC_OPENCLAW_TELEGRAM_BOT_TOKEN": secrets[3],
+    }
+    result = subprocess.run(
+        [str(INSTALLER), "prepare"],
+        env=env,
+        text=True,
+        capture_output=True,
+        check=True,
+        timeout=20,
+    )
+    output = result.stdout + result.stderr
+    assert all(secret not in output for secret in secrets)
+
+    managed = mac_home / "openclaw" / "managed"
+    config_path = managed / "openclaw.json"
+    runtime_path = managed / "runtime.env"
+    wrapper_path = mac_home / "bin" / "openclaw-gateway"
+    stop_wrapper_path = mac_home / "bin" / "openclaw-gateway-stop"
+    first_runtime = runtime_path.read_text(encoding="utf-8")
+    subprocess.run(
+        [str(INSTALLER), "prepare"],
+        env=env,
+        text=True,
+        capture_output=True,
+        check=True,
+        timeout=20,
+    )
+    assert runtime_path.read_text(encoding="utf-8") == first_runtime
+    config = json.loads(config_path.read_text(encoding="utf-8"))
+    provider = config["models"]["providers"]["mac-router"]
+    slack = config["channels"]["slack"]["accounts"]["offtera"]
+    second_slack = config["channels"]["slack"]["accounts"]["omgjkh"]
+    telegram = config["channels"]["telegram"]["accounts"]["default"]
+    # Per-tool-call progress narration ("Tidepooling… Exec") is suppressed —
+    # it's noise in a human chat channel.
+    assert config["channels"]["slack"]["streaming"]["progress"]["toolProgress"] is False
+    assert config["channels"]["slack"]["streaming"]["preview"]["toolProgress"] is False
+    assert config["channels"]["telegram"]["streaming"]["progress"]["toolProgress"] is False
+    assert provider["apiKey"] == "${MAC_OPENCLAW_ROUTER_API_KEY}"
+    assert provider["headers"] == {
+        "x-mac-agent-id": "agent_test",
+        "x-mac-hermes-instance-id": "hermes_test",
+    }
+    assert slack["botToken"]["id"] == "MAC_OPENCLAW_SLACK_OFFTERA_BOT_TOKEN"
+    assert slack["appToken"]["id"] == "MAC_OPENCLAW_SLACK_OFFTERA_APP_TOKEN"
+    assert second_slack["botToken"]["id"] == "MAC_OPENCLAW_SLACK_OMGJKH_BOT_TOKEN"
+    assert second_slack["appToken"]["id"] == "MAC_OPENCLAW_SLACK_OMGJKH_APP_TOKEN"
+    assert telegram["botToken"]["id"] == "MAC_OPENCLAW_TELEGRAM_BOT_TOKEN"
+    assert telegram["dmPolicy"] == "pairing"
+    assert telegram["groupPolicy"] == "allowlist"
+    assert config["plugins"]["allow"] == ["mac-continuity", "slack", "telegram"]
+    assert config["plugins"]["entries"]["slack"] == {"enabled": True}
+    assert config["plugins"]["entries"]["telegram"] == {"enabled": True}
+    assert config["plugins"]["entries"]["mac-continuity"]["enabled"] is True
+    assert config["plugins"]["entries"]["mac-continuity"]["hooks"] == {
+        "allowConversationAccess": True,
+        "allowPromptInjection": True,
+    }
+    assert config["plugins"]["load"]["paths"] == [
+        "/opt/mac-openclaw/plugins/mac-continuity"
+    ]
+    assert config["agents"]["defaults"]["workspace"] == "/sandbox/workspace"
+    assert "memorySearch" not in config["agents"]["defaults"]
+    assert config["plugins"]["slots"]["memory"] == "mac-continuity"
+    assert config["plugins"]["entries"]["mac-continuity"]["config"] == {
+        "maxMemories": 5,
+        "timeoutMs": 10000,
+        "peerPollIntervalMs": 2000,
+        "peerMaxAttempts": 3,
+        "peerTurnTimeoutMs": 120000,
+    }
+    # OpenClaw session visibility applies only within this one gateway. MAC's
+    # authenticated AgentBus bridge owns cross-host fleet communication.
+    assert config["tools"]["sessions"]["visibility"] == "agent"
+    assert config["gateway"]["auth"]["token"]["id"] == "OPENCLAW_GATEWAY_TOKEN"
+    assert all(secret not in config_path.read_text(encoding="utf-8") for secret in secrets)
+    assert config_path.stat().st_mode & 0o777 == 0o600
+    assert runtime_path.stat().st_mode & 0o777 == 0o600
+    runtime_keys = {
+        line.split("=", 1)[0]
+        for line in runtime_path.read_text(encoding="utf-8").splitlines()
+        if line and not line.startswith("#") and "=" in line
+    }
+    assert {
+        "MAC_OPENCLAW_AGENT_ID",
+        "MAC_OPENCLAW_CONTROL_URL",
+        "MAC_OPENCLAW_WORKSPACE",
+        "MAC_OPENCLAW_SLACK_OFFTERA_APP_TOKEN",
+        "MAC_OPENCLAW_SLACK_OFFTERA_BOT_TOKEN",
+        "MAC_OPENCLAW_SLACK_OMGJKH_APP_TOKEN",
+        "MAC_OPENCLAW_SLACK_OMGJKH_BOT_TOKEN",
+        "MAC_OPENCLAW_TELEGRAM_BOT_TOKEN",
+    } <= runtime_keys
+    assert {
+        "SLACK_APP_TOKEN",
+        "SLACK_BOT_TOKEN",
+        "TELEGRAM_BOT_TOKEN",
+    }.isdisjoint(runtime_keys)
+    assert wrapper_path.stat().st_mode & 0o777 == 0o700
+    assert stop_wrapper_path.stat().st_mode & 0o777 == 0o700
+    curiosity_wrapper = mac_home / "bin" / "curiosity"
+    assert curiosity_wrapper.stat().st_mode & 0o777 == 0o700
+    assert "/usr/local/bin/curiosity" in curiosity_wrapper.read_text(encoding="utf-8")
+    cron_plan = json.loads((managed / "cron-plan.json").read_text(encoding="utf-8"))
+    curiosity_job = next(
+        job for job in cron_plan["jobs"] if job["name"] == "MAC continuous curiosity review"
+    )
+    assert curiosity_job["enabled"] is True
+    assert "curiosity_candidate_submit" in curiosity_job["message"]
+    assert (mac_home / "bin" / "openclaw-message").stat().st_mode & 0o777 == 0o700
+    assert (mac_home / "bin" / "openclaw-agent").stat().st_mode & 0o777 == 0o700
+    assert (mac_home / "openclaw" / "home-channel-target").read_text(
+        encoding="utf-8"
+    ).strip() == "channel:C123HOME"
+    wrapper = wrapper_path.read_text(encoding="utf-8")
+    stop_wrapper = stop_wrapper_path.read_text(encoding="utf-8")
+    message_wrapper = (mac_home / "bin" / "openclaw-message").read_text(
+        encoding="utf-8"
+    )
+    agent_wrapper = (mac_home / "bin" / "openclaw-agent").read_text(
+        encoding="utf-8"
+    )
+    managed_entrypoint = (managed / "entrypoint.sh").read_text(encoding="utf-8")
+    assert "sandbox create" in wrapper
+    # GPU passthrough is self-detecting per host: --gpu on CUDA machines, a
+    # no-op on GPU-less hosts (Apple Silicon). Scalar (not array) so an empty
+    # value under `set -u` doesn't abort bash 3.2 on macOS.
+    assert "nvidia-smi -L" in wrapper
+    assert "GPU_ARG=--gpu" in wrapper
+    assert "sandbox create $GPU_ARG" in wrapper
+    assert "-- env HOME=/tmp BASH_ENV=/dev/null /bin/bash --noprofile --norc /home/sandbox/.config/mac-openclaw/entrypoint.sh" in wrapper
+    assert managed_entrypoint.startswith("#!/bin/bash\nset -euo pipefail\n")
+    assert "sandbox delete" in stop_wrapper
+    assert "sandbox download" in stop_wrapper
+    assert "/sandbox/workspace" in stop_wrapper
+    assert "/sandbox/state" in stop_wrapper
+    assert "pgrep -x openclaw" not in stop_wrapper
+    assert "trap cleanup EXIT" in wrapper
+    assert "stop_gateway" in wrapper
+    assert '--upload "$WORKSPACE:/sandbox"' in wrapper
+    assert '--upload "$STATE:/sandbox"' in wrapper
+    subprocess.run(["bash", "-n", str(wrapper_path)], check=True, timeout=10)
+    subprocess.run(["bash", "-n", str(stop_wrapper_path)], check=True, timeout=10)
+    assert "set -a; . /home/sandbox/.config/mac-openclaw/runtime.env; set +a" in (
+        message_wrapper
+    )
+    assert "env HOME=/tmp BASH_ENV=/dev/null /bin/bash --noprofile --norc -c" in message_wrapper
+    assert "/usr/local/bin/openclaw agent" in agent_wrapper
+    assert "env HOME=/tmp BASH_ENV=/dev/null /bin/bash --noprofile --norc -c" in agent_wrapper
+    assert "set -a; . /home/sandbox/.config/mac-openclaw/runtime.env; set +a" in (
+        INSTALLER.read_text(encoding="utf-8")
+    )
+    assert "nemoclaw" not in wrapper.lower()
+    assert all(secret not in wrapper for secret in secrets)
+
+    rendered_policy = (mac_home / "openclaw" / "openclaw-policy.yaml").read_text(
+        encoding="utf-8"
+    )
+    assert "host: 100.64.0.1" in rendered_policy
+    assert "port: 8789" in rendered_policy
+    assert "__MAC_" not in rendered_policy
+
+
+def test_prepare_migrates_legacy_slack_routing_into_openclaw_state(
+    tmp_path: Path,
+) -> None:
+    home = tmp_path / "home"
+    mac_home = home / ".mac"
+    legacy_home = home / ".hermes"
+    legacy_home.mkdir(parents=True)
+    (legacy_home / "slack_home_channels.json").write_text(
+        json.dumps(
+            [
+                {
+                    "name": "offtera",
+                    "team_id": "T123",
+                    "channel_id": "C123HOME",
+                    "channel_name": "#rockyandfriends",
+                    "ignored_secret": "must-not-migrate",
+                }
+            ]
+        ),
+        encoding="utf-8",
+    )
+    env = {
+        "PATH": os.environ.get("PATH", "/usr/bin:/bin"),
+        "HOME": str(home),
+        "MAC_HOME": str(mac_home),
+        "MAC_SRC": str(ROOT),
+        "MAC_OPENSHELL_BIN": "/bin/true",
+        "MAC_OPENCLAW_DRY_RUN": "1",
+        "MAC_OPENCLAW_LIVE_CANARY": "1",
+        "MAC_OPENCLAW_AGENT_ID": "agent_test",
+        "MAC_OPENCLAW_INSTANCE_ID": "instance_test",
+        "MAC_OPENCLAW_ROUTER_URL": "http://100.64.0.1:8789/v1",
+        "MAC_OPENCLAW_ROUTER_API_KEY": "router-secret",
+        "MAC_OPENCLAW_MODEL": "test/model",
+        "MAC_OPENCLAW_PUBLIC_IDENTITY": "mac-hive",
+        "MAC_OPENCLAW_SLACK_ACCOUNT_ID": "offtera",
+        "MAC_OPENCLAW_HOME_CHANNEL": "rockyandfriends",
+        "MAC_OPENCLAW_SLACK_BOT_TOKEN": "xoxb-placeholder",
+        "MAC_OPENCLAW_SLACK_APP_TOKEN": "xapp-placeholder",
+    }
+
+    result = subprocess.run(
+        [str(INSTALLER), "prepare"],
+        env=env,
+        text=True,
+        capture_output=True,
+        check=True,
+        timeout=20,
+    )
+
+    migrated = mac_home / "openclaw" / "slack_home_channels.json"
+    rows = json.loads(migrated.read_text(encoding="utf-8"))
+    assert rows == [
+        {
+            "channel_id": "C123HOME",
+            "channel_name": "#rockyandfriends",
+            "name": "offtera",
+            "team_id": "T123",
+        }
+    ]
+    assert migrated.stat().st_mode & 0o777 == 0o600
+    assert "ignored_secret" not in migrated.read_text(encoding="utf-8")
+    assert "migrated legacy Slack channel routing" in result.stdout
+    assert (mac_home / "openclaw" / "home-channel-target").read_text(
+        encoding="utf-8"
+    ).strip() == "channel:C123HOME"
+
+
+def test_verify_waits_for_new_sandbox_and_gateway_health(tmp_path: Path) -> None:
+    home = tmp_path / "home"
+    mac_home = home / ".mac"
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir(parents=True)
+    counter = tmp_path / "attempts"
+    calls = tmp_path / "calls"
+    openclaw_home = mac_home / "openclaw"
+    openclaw_home.mkdir(parents=True)
+    _seed_hermes_identity(home)
+    (openclaw_home / "slack_home_channels.json").write_text(
+        json.dumps(
+            [
+                {
+                    "name": "offtera",
+                    "team_id": "T123",
+                    "channel_id": "C123HOME",
+                    "channel_name": "#rockyandfriends",
+                },
+                {
+                    "name": "omgjkh",
+                    "team_id": "T456",
+                    "channel_id": "C456HOME",
+                    "channel_name": "#rockyandfriends",
+                },
+            ]
+        ),
+        encoding="utf-8",
+    )
+    openshell = bin_dir / "openshell"
+    openshell.write_text(
+        "#!/bin/sh\n"
+        "printf '%s\\n' \"$*\" >> \"$MAC_TEST_CALLS\"\n"
+        "counter=${MAC_TEST_ATTEMPTS:?}\n"
+        "attempts=$(cat \"$counter\" 2>/dev/null || echo 0)\n"
+        "case \"$1:$2\" in\n"
+        "  sandbox:get)\n"
+        "    attempts=$((attempts + 1)); echo \"$attempts\" > \"$counter\"\n"
+        "    [ \"$attempts\" -ge 3 ]\n"
+        "    ;;\n"
+            "  sandbox:exec)\n"
+            "    case \"$*\" in\n"
+            "      *'OPENCLAW_CONTROL_PROBE_OK'*) printf '%s\\n' 'OPENCLAW_CONTROL_PROBE_OK' ;;\n"
+            "      *'channels status'*) printf '%s\\n' '{\"channelAccounts\": {\"slack\": [{\"accountId\": \"offtera\", \"enabled\": true, \"configured\": true, \"probe\": {\"ok\": true, \"team\": {\"id\": \"T123\"}}}, {\"accountId\": \"omgjkh\", \"enabled\": true, \"configured\": true, \"probe\": {\"ok\": true, \"team\": {\"id\": \"T456\"}}}]}, \"channelDefaultAccountId\": {\"slack\": \"offtera\"}}' ;;\n"
+            "      *'plugins inspect mac-continuity'*) printf '%s\\n' '{\"plugin\": {\"imported\": true, \"status\": \"loaded\", \"toolNames\": [\"memory_search\", \"memory_get\", \"memory_store\", \"mac_memory_recall\", \"mac_memory_store\", \"mac_mood_current\", \"mac_mood_set\", \"mac_mood_clear\", \"mac_fleet_status\", \"mac_agent_send\", \"mac_agent_inbox\", \"mac_config_flag_list\", \"mac_config_flag_set\", \"mac_config_flag_clear\", \"mac_image_generate\", \"curiosity_candidate_submit\", \"curiosity_candidates_list\", \"curiosity_abuse_frame\"], \"hookNames\": [\"before_prompt_build\"]}}' ;;\n"
+        "      *'curiosity verify'*) printf '%s\\n' '{\"valid\": true, \"events\": 0}' ;;\n"
+        "      *'curiosity abuse-frame'*) printf '%s\\n' '{\"possible_false_equivalence\": true}' ;;\n"
+        "      *'memory status'*) printf '%s\\n' '{\"files\": 3}' ;;\n"
+        "      *'memory search'*) printf '%s\\n' \"$*\" ;;\n"
+        "      *'Read your workspace IDENTITY.md'*) printf '%s\\n' '{\"result\": \"mac-hive\"}' ;;\n"
+        "      *'openclaw agent'*) printf '%s\\n' '{\"result\": \"MAC_OPENCLAW_CANARY_OK\"}' ;;\n"
+        "      *) : ;;\n"
+        "    esac\n"
+        "    ;;\n"
+        "  *) exit 2 ;;\n"
+        "esac\n",
+        encoding="utf-8",
+    )
+    openshell.chmod(0o700)
+    env = {
+        "PATH": str(bin_dir) + os.pathsep + os.environ.get("PATH", "/usr/bin:/bin"),
+        "HOME": str(home),
+        "MAC_HOME": str(mac_home),
+        "MAC_SRC": str(ROOT),
+        "MAC_OPENSHELL_BIN": str(openshell),
+        "MAC_OPENCLAW_DRY_RUN": "1",
+        "MAC_OPENCLAW_AGENT_ID": "agent_headless",
+        "MAC_OPENCLAW_INSTANCE_ID": "instance_headless",
+        "MAC_OPENCLAW_ROUTER_URL": "http://100.64.0.1:8789/v1",
+        "MAC_OPENCLAW_ROUTER_API_KEY": "router-secret",
+        "MAC_OPENCLAW_MODEL": "test/model",
+        "MAC_OPENCLAW_PUBLIC_IDENTITY": "mac-hive",
+        "MAC_OPENCLAW_SLACK_ACCOUNT_ID": "offtera",
+        "MAC_OPENCLAW_SLACK_ACCOUNT_IDS": "offtera,omgjkh",
+        "MAC_OPENCLAW_HOME_CHANNEL": "rockyandfriends",
+        "MAC_OPENCLAW_SLACK_BOT_TOKEN": "xoxb-primary-placeholder",
+        "MAC_OPENCLAW_SLACK_APP_TOKEN": "xapp-primary-placeholder",
+        "MAC_OPENCLAW_SLACK_OMGJKH_BOT_TOKEN": "xoxb-second-placeholder",
+        "MAC_OPENCLAW_SLACK_OMGJKH_APP_TOKEN": "xapp-second-placeholder",
+        "MAC_OPENCLAW_LIVE_CANARY": "1",
+        "MAC_OPENCLAW_VERIFY_STARTUP_TIMEOUT": "3",
+        "MAC_OPENCLAW_VERIFY_STARTUP_INTERVAL": "0",
+        "MAC_TEST_ATTEMPTS": str(counter),
+        "MAC_TEST_CALLS": str(calls),
+    }
+    subprocess.run(
+        [str(INSTALLER), "prepare"],
+        env=env,
+        text=True,
+        capture_output=True,
+        check=True,
+        timeout=20,
+    )
+
+    result = subprocess.run(
+        [str(INSTALLER), "verify"],
+        env=env,
+        text=True,
+        capture_output=True,
+        check=True,
+        timeout=20,
+    )
+
+    assert int(counter.read_text(encoding="utf-8")) >= 3
+    assert "verified stock OpenClaw runtime" in result.stdout
+    pending = json.loads(
+        (mac_home / "openclaw" / "verification-pending.json").read_text(
+            encoding="utf-8"
+        )
+    )
+    assert pending["openclaw_runtime"]["verified"] is True
+    assert pending["chat_gateway"]["channels"]["slack"] == {
+        "account_id": "offtera",
+        "account_ids": ["offtera", "omgjkh"],
+        "enabled": True,
+        "transport": "socket",
+    }
+    calls_text = calls.read_text(encoding="utf-8")
+    assert "--account offtera --target channel:C123HOME" in calls_text
+    assert "--account omgjkh --target channel:C456HOME" in calls_text
+
+
+def test_fleet_deploy_selects_stock_openclaw_on_every_supervisor() -> None:
+    config = FLEET_CONFIG.read_text(encoding="utf-8")
+    deploy = DEPLOY.read_text(encoding="utf-8")
+    unit = SYSTEMD_UNIT.read_text(encoding="utf-8")
+    assert "gateway_impl: openclaw" in config
+    assert "openclaw)\n      install_linux_openclaw_service" in deploy
+    assert "install_darwin_openclaw_service" in deploy
+    assert "OPENCLAW_SUPERVISORD_PROG" in deploy
+    assert "verify_openclaw_gateway" in deploy
+    assert "finalize_openclaw_gateway" in deploy
+    assert "rollback_openclaw_gateway" in deploy
+    assert "MAC_DEPLOY_OPENCLAW_LIVE_CANARY" in deploy
+    assert "MAC_WORKER_RESOURCES_FILE" in deploy
+    assert "representation_mode: delegated" in config
+    assert "OPENCLAW_REPRESENTATION_MODE" in deploy
+    assert "disable --now \"$HERMES_SERVICE_NAME\"" in deploy
+    assert "ExecStart=__MAC_HOME__/bin/openclaw-gateway" in unit
+    assert "ExecStop=__MAC_HOME__/bin/openclaw-gateway-stop" in unit
+    assert "ExecStopPost=__MAC_HOME__/bin/openclaw-gateway-stop" in unit
+    assert "User=__MAC_USER__" in unit
+
+
+def test_openclaw_verification_probes_then_advertises_after_exclusive_cutover() -> None:
+    installer = INSTALLER.read_text(encoding="utf-8")
+    assert "validate-openclaw-channel-status.py" in installer
+    assert "service-advertisement.json" in installer
+    assert '"schema": "mac.chat_gateway_service.v1"' in installer
+    assert '"provider": "openshell"' in installer
+    assert "--channel slack" in installer
+    assert "--channel telegram" in installer
+    assert "--dry-run --json" in installer
+    assert 'rm -f "$ADVERTISEMENT_PATH" "$VERIFICATION_RECORD_PATH"' in installer
+    assert '"schema": "mac.gateway_ownership.v1"' in installer
+    assert '"exclusive_channel_owner"' in installer
+    assert 'finalize) finalize' in installer
+    assert '"endpoint": "openshell://%s"' in installer
+    assert '"access": "sandbox_exec"' in installer
+    assert "http://127.0.0.1:${GATEWAY_PORT}/healthz" not in installer
+
+
+def test_finalize_publishes_only_after_legacy_gateways_are_inactive(
+    tmp_path: Path,
+) -> None:
+    home = tmp_path / "home"
+    mac_home = home / ".mac"
+    openclaw_home = mac_home / "openclaw"
+    bin_dir = tmp_path / "bin"
+    openclaw_home.mkdir(parents=True)
+    bin_dir.mkdir()
+    pending = {
+        "openclaw_runtime": {"implementation": "openclaw", "verified": True},
+        "chat_gateway": {"implementation": "openclaw", "verified": True},
+    }
+    (openclaw_home / "verification-pending.json").write_text(
+        json.dumps(pending), encoding="utf-8"
+    )
+    sudo = bin_dir / "sudo"
+    sudo.write_text("#!/bin/sh\nexec \"$@\"\n", encoding="utf-8")
+    sudo.chmod(0o700)
+    systemctl = bin_dir / "systemctl"
+    systemctl.write_text(
+        "#!/bin/sh\n"
+        "case \"$2\" in\n"
+        "  *-openclaw-gateway.service) echo active; exit 0 ;;\n"
+        "  *) echo inactive; exit 3 ;;\n"
+        "esac\n",
+        encoding="utf-8",
+    )
+    systemctl.chmod(0o700)
+    env = {
+        "PATH": str(bin_dir) + os.pathsep + os.environ.get("PATH", "/usr/bin:/bin"),
+        "HOME": str(home),
+        "MAC_HOME": str(mac_home),
+        "MAC_SRC": str(ROOT),
+        "MAC_OPENCLAW_AGENT_ID": "agent_test",
+        "MAC_OPENCLAW_INSTANCE_ID": "instance_test",
+        "MAC_OPENCLAW_ROUTER_URL": "http://100.64.0.1:8789/v1",
+        "MAC_OPENCLAW_ROUTER_API_KEY": "router-secret",
+        "MAC_OPENCLAW_MODEL": "test/model",
+        "MAC_OPENCLAW_FLEET_NAME": "mac",
+        "MAC_OPENCLAW_SUPERVISOR": "systemd",
+    }
+
+    subprocess.run(
+        [str(INSTALLER), "finalize"],
+        env=env,
+        text=True,
+        capture_output=True,
+        check=True,
+        timeout=20,
+    )
+
+    advertisement = json.loads(
+        (openclaw_home / "service-advertisement.json").read_text(encoding="utf-8")
+    )
+    assert advertisement["gateway_ownership"]["exclusive"] is True
+    assert advertisement["gateway_ownership"]["services"] == {
+        "openclaw": "active",
+        "hermes": "inactive",
+        "nemoclaw": "inactive",
+    }
+    assert advertisement["openclaw_runtime"]["exclusive_service_owner"] is True
+    assert advertisement["chat_gateway"]["exclusive_channel_owner"] is True
+    assert not (openclaw_home / "verification-pending.json").exists()
+
+
+def test_prepare_supports_verified_headless_openclaw_runtime(tmp_path: Path) -> None:
+    home = tmp_path / "home"
+    mac_home = home / ".mac"
+    _seed_hermes_identity(home, "Headless Test")
+    env = {
+        "PATH": os.environ.get("PATH", "/usr/bin:/bin"),
+        "HOME": str(home),
+        "MAC_HOME": str(mac_home),
+        "MAC_SRC": str(ROOT),
+        "MAC_OPENSHELL_BIN": "/bin/true",
+        "MAC_OPENCLAW_DRY_RUN": "1",
+        "MAC_OPENCLAW_AGENT_ID": "agent_headless",
+        "MAC_OPENCLAW_INSTANCE_ID": "instance_headless",
+        "MAC_OPENCLAW_ROUTER_URL": "http://100.64.0.1:8789/v1",
+        "MAC_OPENCLAW_ROUTER_API_KEY": "router-secret",
+        "MAC_OPENCLAW_MODEL": "test/model",
+        "MAC_OPENCLAW_REPRESENTED_BY": "mac-hive",
+        # Stale rollback credentials must not activate channels without a
+        # logical public identity assignment.
+        "SLACK_BOT_TOKEN": "xoxb-stale",
+        "SLACK_APP_TOKEN": "xapp-stale",
+    }
+    subprocess.run(
+        [str(INSTALLER), "prepare"],
+        env=env,
+        text=True,
+        capture_output=True,
+        check=True,
+        timeout=20,
+    )
+    config = json.loads(
+        (mac_home / "openclaw" / "managed" / "openclaw.json").read_text()
+    )
+    runtime = (mac_home / "openclaw" / "managed" / "runtime.env").read_text()
+    workspace = (mac_home / "openclaw" / "workspace" / "AGENTS.md").read_text()
+    assert config["channels"] == {}
+    assert config["plugins"]["entries"]["slack"] == {"enabled": False}
+    assert config["plugins"]["entries"]["telegram"] == {"enabled": False}
+    assert config["plugins"]["entries"]["mac-continuity"]["enabled"] is True
+    assert "SLACK_APP_TOKEN" not in runtime
+    assert "SLACK_BOT_TOKEN" not in runtime
+    assert "TELEGRAM_" not in runtime
+    assert "Representation mode: delegated" in workspace
+    # SOUL.md is wired as the authoritative persona, first and prominently, so
+    # the OpenClaw runtime actually embodies the agent's personality instead of
+    # leaving SOUL.md an orphaned workspace file (rocky-personality-flattening).
+    assert "SOUL.md" in workspace
+    who, modes = workspace.split("## Modes you can invoke", maxsplit=1)
+    assert "Who you are" in who
+    assert "authoritative" in who
+    # The curiosity / moral-clarity block is demoted from default temperament to
+    # invocable modes — it must NOT read as "this is how you always are."
+    assert "Be endlessly curious, ruthless toward bad data" not in workspace
+    assert "not your default temperament" in workspace
+    assert "Angry Librarian mode" in modes
+    assert "false equivalence" in modes
+    installer = INSTALLER.read_text(encoding="utf-8")
+    assert 'MAC_OPENCLAW_CHANNELS=""' in installer
+    assert "local channels=()" not in installer
+    assert 'printf \'%s\' "${channels[*]}"' not in installer
+
+
+def test_public_identity_without_any_channel_credentials_fails_closed(
+    tmp_path: Path,
+) -> None:
+    home = tmp_path / "home"
+    env = {
+        "PATH": os.environ.get("PATH", "/usr/bin:/bin"),
+        "HOME": str(home),
+        "MAC_HOME": str(home / ".mac"),
+        "MAC_SRC": str(ROOT),
+        "MAC_OPENSHELL_BIN": "/bin/true",
+        "MAC_OPENCLAW_DRY_RUN": "1",
+        "MAC_OPENCLAW_AGENT_ID": "agent_no_channels",
+        "MAC_OPENCLAW_INSTANCE_ID": "instance_no_channels",
+        "MAC_OPENCLAW_ROUTER_URL": "http://100.64.0.1:8789/v1",
+        "MAC_OPENCLAW_ROUTER_API_KEY": "router-secret",
+        "MAC_OPENCLAW_MODEL": "test/model",
+        "MAC_OPENCLAW_PUBLIC_IDENTITY": "mac-hive",
+    }
+
+    result = subprocess.run(
+        [str(INSTALLER), "prepare"],
+        env=env,
+        text=True,
+        capture_output=True,
+        check=False,
+        timeout=20,
+    )
+
+    assert result.returncode != 0
+    assert "has no configured channel credentials" in result.stderr
+
+
+def test_shell_artifacts_parse() -> None:
+    for script in (INSTALLER, DEPLOY):
+        subprocess.run(["bash", "-n", str(script)], check=True, timeout=10)
+
+
+def test_finalize_supervisord_nemoclaw_no_such_process_yields_not_installed(
+    tmp_path: Path,
+) -> None:
+    """supervisorctl returning 'no such process' for the nemoclaw program must
+    set services.nemoclaw == not_installed and leave exclusive == True."""
+    home = tmp_path / "home"
+    mac_home = home / ".mac"
+    openclaw_home = mac_home / "openclaw"
+    bin_dir = tmp_path / "bin"
+    openclaw_home.mkdir(parents=True)
+    bin_dir.mkdir()
+    pending = {
+        "openclaw_runtime": {"implementation": "openclaw", "verified": True},
+        "chat_gateway": {"implementation": "openclaw", "verified": True},
+    }
+    (openclaw_home / "verification-pending.json").write_text(
+        json.dumps(pending), encoding="utf-8"
+    )
+    sudo = bin_dir / "sudo"
+    sudo.write_text("#!/bin/sh\nexec \"$@\"\n", encoding="utf-8")
+    sudo.chmod(0o700)
+    supervisorctl = bin_dir / "supervisorctl"
+    supervisorctl.write_text(
+        "#!/bin/sh\n"
+        "case \"$2\" in\n"
+        "  *-openclaw-gateway) echo 'mac-openclaw-gateway     RUNNING   pid 1234'; exit 0 ;;\n"
+        "  *-hermes-gateway)   echo 'mac-hermes-gateway       STOPPED'; exit 0 ;;\n"
+        "  *-nemoclaw-gateway) echo 'mac-nemoclaw-gateway: ERROR (no such process)'; exit 1 ;;\n"
+        "esac\n",
+        encoding="utf-8",
+    )
+    supervisorctl.chmod(0o700)
+    env = {
+        "PATH": str(bin_dir) + os.pathsep + os.environ.get("PATH", "/usr/bin:/bin"),
+        "HOME": str(home),
+        "MAC_HOME": str(mac_home),
+        "MAC_SRC": str(ROOT),
+        "MAC_OPENCLAW_AGENT_ID": "agent_test",
+        "MAC_OPENCLAW_INSTANCE_ID": "instance_test",
+        "MAC_OPENCLAW_ROUTER_URL": "http://100.64.0.1:8789/v1",
+        "MAC_OPENCLAW_ROUTER_API_KEY": "router-secret",
+        "MAC_OPENCLAW_MODEL": "test/model",
+        "MAC_OPENCLAW_FLEET_NAME": "mac",
+        "MAC_OPENCLAW_SUPERVISOR": "supervisord",
+    }
+
+    subprocess.run(
+        [str(INSTALLER), "finalize"],
+        env=env,
+        text=True,
+        capture_output=True,
+        check=True,
+        timeout=20,
+    )
+
+    advertisement = json.loads(
+        (openclaw_home / "service-advertisement.json").read_text(encoding="utf-8")
+    )
+    assert advertisement["gateway_ownership"]["exclusive"] is True
+    assert advertisement["gateway_ownership"]["services"]["nemoclaw"] == "not_installed"
+    assert not (openclaw_home / "verification-pending.json").exists()
+
+
+def test_finalize_systemd_nemoclaw_unknown_unit_yields_not_installed(
+    tmp_path: Path,
+) -> None:
+    """systemctl is-active returning 'unknown' for the nemoclaw unit must be
+    normalized to not_installed in the service advertisement."""
+    home = tmp_path / "home"
+    mac_home = home / ".mac"
+    openclaw_home = mac_home / "openclaw"
+    bin_dir = tmp_path / "bin"
+    openclaw_home.mkdir(parents=True)
+    bin_dir.mkdir()
+    pending = {
+        "openclaw_runtime": {"implementation": "openclaw", "verified": True},
+        "chat_gateway": {"implementation": "openclaw", "verified": True},
+    }
+    (openclaw_home / "verification-pending.json").write_text(
+        json.dumps(pending), encoding="utf-8"
+    )
+    sudo = bin_dir / "sudo"
+    sudo.write_text("#!/bin/sh\nexec \"$@\"\n", encoding="utf-8")
+    sudo.chmod(0o700)
+    systemctl = bin_dir / "systemctl"
+    systemctl.write_text(
+        "#!/bin/sh\n"
+        "case \"$2\" in\n"
+        "  *-openclaw-gateway.service) echo active; exit 0 ;;\n"
+        "  *-hermes-gateway.service)   echo inactive; exit 3 ;;\n"
+        "  *-nemoclaw-gateway.service) echo unknown; exit 4 ;;\n"
+        "esac\n",
+        encoding="utf-8",
+    )
+    systemctl.chmod(0o700)
+    env = {
+        "PATH": str(bin_dir) + os.pathsep + os.environ.get("PATH", "/usr/bin:/bin"),
+        "HOME": str(home),
+        "MAC_HOME": str(mac_home),
+        "MAC_SRC": str(ROOT),
+        "MAC_OPENCLAW_AGENT_ID": "agent_test",
+        "MAC_OPENCLAW_INSTANCE_ID": "instance_test",
+        "MAC_OPENCLAW_ROUTER_URL": "http://100.64.0.1:8789/v1",
+        "MAC_OPENCLAW_ROUTER_API_KEY": "router-secret",
+        "MAC_OPENCLAW_MODEL": "test/model",
+        "MAC_OPENCLAW_FLEET_NAME": "mac",
+        "MAC_OPENCLAW_SUPERVISOR": "systemd",
+    }
+
+    subprocess.run(
+        [str(INSTALLER), "finalize"],
+        env=env,
+        text=True,
+        capture_output=True,
+        check=True,
+        timeout=20,
+    )
+
+    advertisement = json.loads(
+        (openclaw_home / "service-advertisement.json").read_text(encoding="utf-8")
+    )
+    assert advertisement["gateway_ownership"]["exclusive"] is True
+    assert advertisement["gateway_ownership"]["services"]["nemoclaw"] == "not_installed"
+    assert not (openclaw_home / "verification-pending.json").exists()
+
+
+def test_finalize_systemd_hermes_failed_state_normalized_to_inactive(
+    tmp_path: Path,
+) -> None:
+    """systemctl is-active returning 'failed' (exit 3) for the hermes unit must
+    be normalized to inactive; finalize() must succeed and publish
+    services.hermes == 'inactive' (the normalized value) with exclusive == True."""
+    home = tmp_path / "home"
+    mac_home = home / ".mac"
+    openclaw_home = mac_home / "openclaw"
+    bin_dir = tmp_path / "bin"
+    openclaw_home.mkdir(parents=True)
+    bin_dir.mkdir()
+    pending = {
+        "openclaw_runtime": {"implementation": "openclaw", "verified": True},
+        "chat_gateway": {"implementation": "openclaw", "verified": True},
+    }
+    (openclaw_home / "verification-pending.json").write_text(
+        json.dumps(pending), encoding="utf-8"
+    )
+    sudo = bin_dir / "sudo"
+    sudo.write_text("#!/bin/sh\nexec \"$@\"\n", encoding="utf-8")
+    sudo.chmod(0o700)
+    # hermes returns "failed" with exit 3 — exactly what systemd emits when a
+    # unit stopped with an error but reset-failed was not yet called.
+    systemctl = bin_dir / "systemctl"
+    systemctl.write_text(
+        "#!/bin/sh\n"
+        "case \"$2\" in\n"
+        "  *-openclaw-gateway.service) echo active; exit 0 ;;\n"
+        "  *-hermes-gateway.service)   echo failed; exit 3 ;;\n"
+        "  *-nemoclaw-gateway.service) echo unknown; exit 4 ;;\n"
+        "esac\n",
+        encoding="utf-8",
+    )
+    systemctl.chmod(0o700)
+    env = {
+        "PATH": str(bin_dir) + os.pathsep + os.environ.get("PATH", "/usr/bin:/bin"),
+        "HOME": str(home),
+        "MAC_HOME": str(mac_home),
+        "MAC_SRC": str(ROOT),
+        "MAC_OPENCLAW_AGENT_ID": "agent_test",
+        "MAC_OPENCLAW_INSTANCE_ID": "instance_test",
+        "MAC_OPENCLAW_ROUTER_URL": "http://100.64.0.1:8789/v1",
+        "MAC_OPENCLAW_ROUTER_API_KEY": "router-secret",
+        "MAC_OPENCLAW_MODEL": "test/model",
+        "MAC_OPENCLAW_FLEET_NAME": "mac",
+        "MAC_OPENCLAW_SUPERVISOR": "systemd",
+    }
+
+    result = subprocess.run(
+        [str(INSTALLER), "finalize"],
+        env=env,
+        text=True,
+        capture_output=True,
+        timeout=20,
+    )
+
+    assert result.returncode == 0, (
+        f"finalize() must succeed when hermes is in 'failed' state (normalized to inactive);\n"
+        f"stdout: {result.stdout}\nstderr: {result.stderr}"
+    )
+
+    advertisement = json.loads(
+        (openclaw_home / "service-advertisement.json").read_text(encoding="utf-8")
+    )
+    assert advertisement["gateway_ownership"]["exclusive"] is True
+    # The installer normalizes failed -> inactive before recording state.
+    assert advertisement["gateway_ownership"]["services"]["hermes"] == "inactive"
+    assert advertisement["gateway_ownership"]["services"]["nemoclaw"] == "not_installed"
+    assert not (openclaw_home / "verification-pending.json").exists()
+
+
+def test_finalize_systemd_hermes_active_still_dies(
+    tmp_path: Path,
+) -> None:
+    """When systemctl is-active returns 'active' for the hermes unit, finalize()
+    must exit with a non-zero code and must NOT publish a service advertisement."""
+    home = tmp_path / "home"
+    mac_home = home / ".mac"
+    openclaw_home = mac_home / "openclaw"
+    bin_dir = tmp_path / "bin"
+    openclaw_home.mkdir(parents=True)
+    bin_dir.mkdir()
+    pending = {
+        "openclaw_runtime": {"implementation": "openclaw", "verified": True},
+        "chat_gateway": {"implementation": "openclaw", "verified": True},
+    }
+    (openclaw_home / "verification-pending.json").write_text(
+        json.dumps(pending), encoding="utf-8"
+    )
+    sudo = bin_dir / "sudo"
+    sudo.write_text("#!/bin/sh\nexec \"$@\"\n", encoding="utf-8")
+    sudo.chmod(0o700)
+    # hermes is still active — OpenClaw cutover has not completed.
+    systemctl = bin_dir / "systemctl"
+    systemctl.write_text(
+        "#!/bin/sh\n"
+        "case \"$2\" in\n"
+        "  *-openclaw-gateway.service) echo active; exit 0 ;;\n"
+        "  *-hermes-gateway.service)   echo active; exit 0 ;;\n"
+        "  *-nemoclaw-gateway.service) echo unknown; exit 4 ;;\n"
+        "esac\n",
+        encoding="utf-8",
+    )
+    systemctl.chmod(0o700)
+    env = {
+        "PATH": str(bin_dir) + os.pathsep + os.environ.get("PATH", "/usr/bin:/bin"),
+        "HOME": str(home),
+        "MAC_HOME": str(mac_home),
+        "MAC_SRC": str(ROOT),
+        "MAC_OPENCLAW_AGENT_ID": "agent_test",
+        "MAC_OPENCLAW_INSTANCE_ID": "instance_test",
+        "MAC_OPENCLAW_ROUTER_URL": "http://100.64.0.1:8789/v1",
+        "MAC_OPENCLAW_ROUTER_API_KEY": "router-secret",
+        "MAC_OPENCLAW_MODEL": "test/model",
+        "MAC_OPENCLAW_FLEET_NAME": "mac",
+        "MAC_OPENCLAW_SUPERVISOR": "systemd",
+    }
+
+    result = subprocess.run(
+        [str(INSTALLER), "finalize"],
+        env=env,
+        text=True,
+        capture_output=True,
+        timeout=20,
+    )
+
+    assert result.returncode != 0, (
+        "finalize() must fail (non-zero exit) when hermes is still active after OpenClaw cutover"
+    )
+    assert not (openclaw_home / "service-advertisement.json").exists(), (
+        "service-advertisement.json must NOT be written when hermes is still active"
+    )

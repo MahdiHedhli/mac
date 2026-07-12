@@ -1,0 +1,40 @@
+__pycache__/
+.pytest_cache/
+.coverage
+.coverage.*
+coverage.xml
+coverage.json
+htmlcov/
+.test-portfolio/
+.venv/
+node_modules/
+dist/
+*.pyc
+*.db
+*.sqlite
+*.db-shm
+*.db-wal
+
+# Legacy beads / Dolt files (removed; ignore so a stray bd init doesn't track them again)
+.dolt/
+.beads/
+.beads-credential-key
+.claude/worktrees/
+
+# Operational task-ledger mirror (mac task is canonical; mirror is local-only).
+.tickets/
+
+# Per-task executor evidence manifest. Every task writes this into its own
+# workspace and the hub ingests it from there (never from git), so it is
+# per-run operational state, NOT product content. Committing it made every
+# task branch modify the same repo-root file, so every publication merge
+# conflicted on it and failed the merge gate. Keep it out of the tree.
+mac-evidence.json
+
+# CodeGraph indexes are local generated state.
+.codegraph/
+
+# Ephemeral host-prefetched assets used by the OpenShell image build.
+.mac-openshell-build-assets/
+.vendor-check.sh
+.vendor-check-work/
