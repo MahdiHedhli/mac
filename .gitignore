@@ -4,6 +4,8 @@ __pycache__/
 .coverage.*
 coverage.xml
 coverage.json
+coverage-*.json
+audit-findings.txt
 htmlcov/
 .test-portfolio/
 .venv/
