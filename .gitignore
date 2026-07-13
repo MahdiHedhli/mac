@@ -4,6 +4,7 @@ __pycache__/
 .coverage.*
 coverage.xml
 coverage.json
+coverage-*.json
 htmlcov/
 .test-portfolio/
 .venv/
@@ -38,3 +39,6 @@ mac-evidence.json
 .mac-openshell-build-assets/
 .vendor-check.sh
 .vendor-check-work/
+
+# Investigation/audit scratch output, never product content.
+audit-findings.txt
