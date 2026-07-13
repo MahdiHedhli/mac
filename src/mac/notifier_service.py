@@ -1,3 +1,18 @@
+"""Operator notification delivery service.
+
+Provides :class:`NotifierService`, which reads pending :class:`OperatorNotification`
+records from the control-plane store and dispatches them to configured
+Hermes/Slack/Telegram channels.  The public surface is:
+
+* :meth:`NotifierService.configure_channel` / :meth:`get_channel` / :meth:`list_channels`
+  / :meth:`delete_channel` — channel CRUD.
+* :meth:`NotifierService.deliver_pending` — drains the pending-notification queue
+  in a single call, claiming each row atomically to prevent duplicate delivery.
+
+Module-level helper :func:`_message_safe_value` strips or renames keys that
+match :data:`~mac.messaging_service.FORBIDDEN_MESSAGE_KEYS` before any
+credential-bearing field reaches a human-readable message payload.
+"""
 from __future__ import annotations
 
 from datetime import datetime, timedelta, timezone
@@ -522,6 +537,7 @@ class NotifierService:
         return targets
 
     def _agents_for_hermes(self, hermes_instance_id: str) -> List[Agent]:
+        """Return all registered agents whose hermes_instance_id matches."""
         return [
             agent
             for agent in self._list_agents()
@@ -529,6 +545,12 @@ class NotifierService:
         ]
 
     def _dedupe_targets(self, targets: List[JsonDict]) -> List[JsonDict]:
+        """Remove duplicate targets, keeping the first occurrence.
+
+        Two targets are considered duplicates when they share the same
+        ``agent_id``, ``channel_type``, and ``platform_binding_id``
+        (falling back to ``external_id`` when no binding id is present).
+        """
         seen = set()
         deduped: List[JsonDict] = []
         for target in targets:
@@ -544,6 +566,13 @@ class NotifierService:
         return deduped
 
     def _event_matches(self, event_patterns: List[str], event_type: str) -> bool:
+        """Return True if *event_type* satisfies at least one of *event_patterns*.
+
+        An empty pattern list defaults to ``task.*`` prefix matching so that a
+        freshly configured channel without explicit filters receives all task
+        lifecycle events.  Trailing-``*`` wildcard patterns match any event
+        whose name begins with the prefix before the ``*``.
+        """
         if not event_patterns:
             return event_type.startswith("task.")
         for pattern in event_patterns:
@@ -554,6 +583,7 @@ class NotifierService:
         return False
 
     def _mark_notification(self, notification_id: str, status: str) -> None:
+        """Persist a terminal or transitional *status* on a notification row."""
         self.store.execute(
             """
             UPDATE operator_notifications
