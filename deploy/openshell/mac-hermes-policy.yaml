@@ -1,0 +1,260 @@
+# OpenShell guardrail policy for the MAC / Hermes task executor.
+#
+# This file IS the guardrail specification. Because the agent runs `--yolo`
+# (Hermes' own approval prompts are bypassed), OpenShell is the sole authority
+# over what the agent may touch: filesystem (Landlock), syscalls (seccomp), and
+# network egress (deny-by-default L7 proxy). Anything not allowed here is
+# denied. Start tight; widen deliberately (each added rule is a guardrail hole).
+#
+# This is a TEMPLATE. Substitute the __PLACEHOLDER__ tokens for your fleet and
+# adjust the filesystem paths to match how the Hermes runtime is made available
+# inside the sandbox (a prebuilt image via `--from`, or `--upload`); see
+# docs/openshell-sandbox.md. Apply with:
+#   MAC_OPENSHELL_POLICY=/path/to/this.yaml MAC_OPENSHELL_SANDBOX=1
+# (the executor passes it as `openshell sandbox create --policy ...`).
+
+version: 1
+
+filesystem_policy:
+  # include_workdir auto-adds the task git worktree (the executor's cwd) to the
+  # writable set — that is where the agent does its work and writes evidence.
+  include_workdir: true
+  read_only:
+    - /usr
+    - /lib
+    - /lib64
+    - /bin
+    - /sbin
+    - /etc
+    - /proc
+    - /var/log
+    # The vendored Hermes runtime + venv. The renderer fills these from the
+    # provisioning mode: host paths (~/.mac/venv, ~/.mac/src) by default, or the
+    # in-image install path (e.g. /opt/mac-venv) when rendered with image_runtime.
+    - __RUNTIME_VENV__
+    - __RUNTIME_SRC__
+  read_write:
+    - /tmp
+    # /dev as a directory (not the /dev/null leaf): under hard_requirement on
+    # Landlock ABI >= 3 (kernel 6.x) a device FILE given a directory access
+    # right (ReadDir) is rejected as "incompatible directory-only access-rights".
+    # The directory satisfies ReadDir and covers /dev/null + /dev/urandom.
+    - /dev
+    # The agent's home cache/state (pip, git config, tool caches). Host mode ->
+    # ~/.cache + ~/.config; image mode -> /tmp (the image bakes no per-user home,
+    # and these would otherwise be nonexistent leaves that break hard_requirement,
+    # which rejects a ReadDir right on a path it can't classify as a directory).
+    - __CACHE_DIR__
+    - __CONFIG_DIR__
+
+landlock:
+  # best_effort — REQUIRED here, not a relaxation: this policy declares
+  # network_policies, and OpenShell's egress proxy adds a directory ReadDir
+  # access-right on its own (non-directory) proxy path. Under hard_requirement,
+  # Landlock ABI >= 3 (kernel 6.x) rejects that as "incompatible directory-only
+  # access-rights" and the sandbox fails to start. best_effort skips ONLY that
+  # one incompatible internal rule and still fully enforces every declared path
+  # (validated: writes to read-only paths and reads of non-granted paths are
+  # denied) plus deny-by-default network egress (the L7 proxy, independent of
+  # Landlock). The one guarantee best_effort drops — aborting on a kernel with
+  # NO Landlock at all — is recovered by the executor's _kernel_has_landlock()
+  # precheck, which fails closed before launching. The deny-all bundled default
+  # (no proxy) keeps hard_requirement.
+  compatibility: best_effort
+
+process:
+  # Never root. The supervisor drops privileges to this identity.
+  run_as_user: sandbox
+  run_as_group: sandbox
+
+network_policies:
+  # --- MAC control-plane hub: claim/close tasks, post evidence + telemetry ---
+  mac_hub:
+    name: mac-hub
+    endpoints:
+      - host: __MAC_HUB_HOST__      # e.g. 100.125.137.89
+        port: __MAC_HUB_PORT__      # e.g. 8789
+        # protocol: rest enables L7 inspection; omit for a raw TCP tunnel.
+        protocol: rest
+        enforcement: enforce
+        access: full
+    binaries:
+      - { path: __RUNTIME_PY__ }
+
+  # --- Model gateway: the agent's LLM calls. Scope to YOUR gateway host. ---
+  model_gateway:
+    name: model-gateway
+    endpoints:
+      - host: __MODEL_GATEWAY_HOST__   # e.g. your azure/anthropic gateway
+        port: 443
+        protocol: rest
+        enforcement: enforce
+        access: full
+    binaries:
+      - { path: __RUNTIME_PY__ }
+
+  # --- Codex CLI provider egress for repository-editing tasks. ---
+  # The CLI is a Node program. Both the symlink launcher and node itself are
+  # listed so policy enforcement remains correct regardless of exec handoff.
+  codex_provider:
+    name: codex-provider
+    endpoints:
+      - host: chatgpt.com
+        port: 443
+        protocol: rest
+        enforcement: enforce
+        access: full
+      - host: chat.openai.com
+        port: 443
+        protocol: rest
+        enforcement: enforce
+        access: full
+      - host: auth.openai.com
+        port: 443
+        protocol: rest
+        enforcement: enforce
+        access: full
+      - host: api.openai.com
+        port: 443
+        protocol: rest
+        enforcement: enforce
+        access: full
+    binaries:
+      - { path: /usr/local/bin/codex }
+      - { path: /usr/bin/node }
+
+  # --- Git over HTTPS for task results (push branches / read repos). ---
+  # If you push over SSH instead, model that as a raw TCP endpoint on port 22
+  # to your git host rather than this REST block.
+  github:
+    name: github
+    endpoints:
+      - host: github.com
+        port: 443
+        protocol: rest
+        enforcement: enforce
+        access: full
+      - host: api.github.com
+        port: 443
+        protocol: rest
+        enforcement: enforce
+        access: full
+      - host: cli.github.com
+        port: 443
+        protocol: rest
+        enforcement: enforce
+        access: full
+      - host: objects.githubusercontent.com
+        port: 443
+        protocol: rest
+        enforcement: enforce
+        access: full
+      - host: github-releases.githubusercontent.com
+        port: 443
+        protocol: rest
+        enforcement: enforce
+        access: full
+      - host: release-assets.githubusercontent.com
+        port: 443
+        protocol: rest
+        enforcement: enforce
+        access: full
+    binaries:
+      - { path: /usr/bin/git }
+      - { path: /usr/bin/gh }
+      - { path: /usr/lib/git-core/git-remote-https }
+      - { path: /usr/bin/curl }
+
+  # --- Node / pnpm package installs for repository bootstrap. ---
+  # TypeScript/Node repos run `pnpm install` (or npm/yarn) before their tests,
+  # which fetch from the npm registry. Without this block every Node install is
+  # denied by the deny-by-default proxy and `make test` can never bootstrap.
+  # The socket-opening process for an npm/pnpm fetch is `node`, so the registry
+  # is paired with the system node binaries (+ the npm/npx/corepack wrappers).
+  #
+  # Scope note: registry.npmjs.org ONLY — deliberately NOT nodejs.org. The image
+  # ships Node 18; the toolchain provisioner pins a Node-18-compatible pnpm
+  # (pnpm@9) installed from this registry and runs it under the *system* node at
+  # the known /usr/bin/node path, so no Node tarball download (nodejs.org) and no
+  # dynamic per-task toolchain-node path need to be allowlisted. If a repo ever
+  # genuinely requires a newer Node, install it to a FIXED, allowlisted path and
+  # add that path here rather than opening nodejs.org + a writable /tmp binary.
+  node_packages:
+    name: node-packages
+    endpoints:
+      - host: registry.npmjs.org
+        port: 443
+        protocol: rest
+        enforcement: enforce
+        access: read-only
+      # node-gyp downloads the Node headers tarball from nodejs.org to compile
+      # native modules (e.g. @vscode/sqlite3's `node-gyp rebuild`). Without it the
+      # build fails "403 downloading .../node-vXX-headers.tar.gz". The fetch is
+      # done by `node` (node-gyp.js), already listed below. Read-only.
+      - host: nodejs.org
+        port: 443
+        protocol: rest
+        enforcement: enforce
+        access: read-only
+    binaries:
+      - { path: /usr/bin/node }
+      - { path: /usr/local/bin/node }
+      - { path: /usr/bin/npm }
+      - { path: /usr/local/bin/npm }
+      - { path: /usr/bin/npx }
+      - { path: /usr/local/bin/npx }
+      - { path: /usr/bin/corepack }
+      - { path: /usr/local/bin/corepack }
+
+  # --- Declared external read-only APIs (per-repo egress contract; see ADR 0009).
+  # Deny-by-default egress is the right default, but a real app legitimately READS
+  # from external APIs — the allowlist is part of the repo's environment contract,
+  # not a wall. These are the aviation suite's integration data sources. access:
+  # read-only so a confused/compromised --yolo agent cannot exfiltrate through
+  # them (host-allowlisting is the axis: a GET to an untrusted host is still
+  # exfiltration). The fetch is performed by `node` (app/test runtime). Until
+  # per-repo egress rendering lands (ADR 0009), these are declared fleet-wide.
+  aviation_apis:
+    name: aviation-apis
+    endpoints:
+      - host: opensky-network.org   # ADS-B live state vectors (flight-tracker)
+        port: 443
+        protocol: rest
+        enforcement: enforce
+        access: read-only
+      - host: aviationweather.gov   # SIGMET / AIRMET (hazard layer)
+        port: 443
+        protocol: rest
+        enforcement: enforce
+        access: read-only
+      - host: tfr.faa.gov           # Temporary Flight Restrictions
+        port: 443
+        protocol: rest
+        enforcement: enforce
+        access: read-only
+    binaries:
+      - { path: /usr/bin/node }
+      - { path: /usr/local/bin/node }
+
+  # --- Python package installs for repository bootstrap. ---
+  # Repository contracts may legitimately create task-local virtualenvs and run
+  # `pip install -e .[dev]` before tests. Keep this read-only and scoped to the
+  # Python package index hosts needed by pip's default resolver.
+  python_packages:
+    name: python-packages
+    endpoints:
+      - host: pypi.org
+        port: 443
+        protocol: rest
+        enforcement: enforce
+        access: read-only
+      - host: files.pythonhosted.org
+        port: 443
+        protocol: rest
+        enforcement: enforce
+        access: read-only
+    binaries:
+      - { path: /usr/local/bin/python3 }
+      - { path: /usr/local/bin/python }
+      - { path: /usr/bin/python3 }
+      - { path: __RUNTIME_PY__ }
