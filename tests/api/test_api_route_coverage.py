@@ -1269,7 +1269,7 @@ def _case_for(method: str, path_template: str, ctx: Mapping[str, Any]) -> Reques
         elif path_template == "/tasks/search":
             kwargs["params"] = {"q": "route coverage"}
         elif path_template == "/humans/resolve":
-            kwargs["params"] = {"anchor": "route-coverage-human"}
+            kwargs["params"] = {"anchor": ctx["human_id"]}
         return RequestCase(path, kwargs, expected)
 
     if method == "DELETE":
