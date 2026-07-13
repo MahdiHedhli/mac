@@ -512,3 +512,69 @@ def test_rollout_result_accumulation_empty_failed_means_ok() -> None:
     result = execute_staged_rollout(plan, deploy_fn=_always_ok)
     assert result.failed == []
     assert result.ok is True
+
+
+# ---------------------------------------------------------------------------
+# build_staged_rollout_plan – additional edge cases
+# ---------------------------------------------------------------------------
+
+
+def test_build_plan_negative_canary_count_rejected() -> None:
+    """Negative canary_count values are treated as below-one and rejected."""
+    with pytest.raises(ValueError, match="canary_count"):
+        build_staged_rollout_plan("v1", _targets("n1"), canary_count=-1)
+
+
+def test_build_plan_host_stored_on_step() -> None:
+    """Each step's host field reflects the corresponding target host value."""
+    plan = build_staged_rollout_plan("v1", _targets("n1", "n2"), canary_count=1)
+    assert plan.steps[0].host == "n1.example.com"
+    assert plan.steps[1].host == "n2.example.com"
+
+
+def test_build_plan_step_count_matches_target_count() -> None:
+    """Number of steps equals the number of target dicts provided."""
+    targets = _targets("a", "b", "c", "d", "e")
+    plan = build_staged_rollout_plan("v1", targets, canary_count=2)
+    assert len(plan.steps) == 5
+
+
+# ---------------------------------------------------------------------------
+# execute_staged_rollout – additional edge cases
+# ---------------------------------------------------------------------------
+
+
+def test_execute_single_node_plan_succeeds() -> None:
+    """A one-node canary-only plan records the single node as succeeded."""
+    plan = build_staged_rollout_plan("v1", _targets("solo"), canary_count=1)
+    result = execute_staged_rollout(plan, deploy_fn=_always_ok)
+    assert result.succeeded == ["solo"]
+    assert result.failed == []
+    assert result.skipped == []
+    assert result.ok
+
+
+def test_execute_canary_step_active_status_before_deploy() -> None:
+    """Step status transitions to 'active' while being processed (deploy succeeds)."""
+    statuses_seen: list[str] = []
+    plan = build_staged_rollout_plan("v1", _targets("c1"), canary_count=1)
+
+    def deploy_fn(step: RolloutPlanStep) -> bool:
+        statuses_seen.append(step.status)
+        return True
+
+    execute_staged_rollout(plan, deploy_fn=deploy_fn)
+    assert statuses_seen == ["active"]
+
+
+def test_execute_health_fn_only_called_after_canary_deploy_succeeds() -> None:
+    """health_fn is not called when canary deploy_fn returns False."""
+    health_calls: list[str] = []
+    plan = build_staged_rollout_plan("v1", _targets("c1", "p1"), canary_count=1)
+
+    def health_fn(step: RolloutPlanStep) -> bool:
+        health_calls.append(step.node_id)
+        return True
+
+    execute_staged_rollout(plan, deploy_fn=_always_fail, health_fn=health_fn)
+    assert health_calls == [], "health_fn must not be called when deploy_fn fails"
