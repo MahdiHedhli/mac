@@ -3225,6 +3225,71 @@ def test_command_inventory_file_probe_finds_rust_tools_in_cargo_bin(
         assert commands["paths"][tool] == str(cargo_bin / tool)
 
 
+
+def test_command_inventory_file_probe_finds_rust_tools_in_usr_local_bin(
+    tmp_path: Path,
+    monkeypatch,
+):
+    # Simulate an environment where ~/.cargo/bin is absent but the Rust tools
+    # exist in /usr/local/bin; the secondary probe must fall through to that
+    # directory and record the correct paths.
+    empty_dir = tmp_path / "empty"
+    empty_dir.mkdir()
+    fake_usr_local_bin = tmp_path / "usr_local_bin"
+    fake_usr_local_bin.mkdir()
+    for tool in ("cargo", "rustc", "rustup"):
+        t = fake_usr_local_bin / tool
+        t.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+        t.chmod(0o755)
+    # Patch home to a directory with no .cargo/bin so ~/.cargo/bin candidates miss.
+    monkeypatch.setattr("pathlib.Path.home", staticmethod(lambda: tmp_path / "no_cargo"))
+    import mac.worker as _mw
+    monkeypatch.setattr(
+        _mw,
+        "_RUST_EXTRA_PROBE_DIRS",
+        (fake_usr_local_bin, tmp_path / "homebrew_absent"),
+    )
+    monkeypatch.setenv("PATH", str(empty_dir))
+    monkeypatch.setenv("MAC_WORKER_COMMAND_INVENTORY_MAX", "1")
+
+    commands = _detect_command_inventory()
+
+    for tool in ("cargo", "rustc", "rustup"):
+        assert tool in commands["available"], f"{tool} should be found via /usr/local/bin probe"
+        assert commands["paths"][tool] == str(fake_usr_local_bin / tool)
+
+
+def test_command_inventory_file_probe_finds_rust_tools_in_homebrew_bin(
+    tmp_path: Path,
+    monkeypatch,
+):
+    # Simulate an environment where ~/.cargo/bin and /usr/local/bin are absent
+    # but the Rust tools exist in /opt/homebrew/bin (Apple Silicon default).
+    empty_dir = tmp_path / "empty"
+    empty_dir.mkdir()
+    fake_homebrew_bin = tmp_path / "homebrew_bin"
+    fake_homebrew_bin.mkdir()
+    for tool in ("cargo", "rustc", "rustup"):
+        t = fake_homebrew_bin / tool
+        t.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+        t.chmod(0o755)
+    monkeypatch.setattr("pathlib.Path.home", staticmethod(lambda: tmp_path / "no_cargo"))
+    import mac.worker as _mw
+    monkeypatch.setattr(
+        _mw,
+        "_RUST_EXTRA_PROBE_DIRS",
+        (tmp_path / "usr_local_absent", fake_homebrew_bin),
+    )
+    monkeypatch.setenv("PATH", str(empty_dir))
+    monkeypatch.setenv("MAC_WORKER_COMMAND_INVENTORY_MAX", "1")
+
+    commands = _detect_command_inventory()
+
+    for tool in ("cargo", "rustc", "rustup"):
+        assert tool in commands["available"], f"{tool} should be found via /opt/homebrew/bin probe"
+        assert commands["paths"][tool] == str(fake_homebrew_bin / tool)
+
+
 def test_register_worker_binds_agent_to_hermes_instance():
     cp = ControlPlane.in_memory()
     tenant = cp.register_tenant("fleet")

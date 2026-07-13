@@ -137,6 +137,10 @@ DEFAULT_COMMAND_INVENTORY_NAMES = (
 )
 DEFAULT_COMMAND_INVENTORY_MAX = 10000
 DEFAULT_COMMAND_INVENTORY_INTERVAL_SECONDS = 300.0
+_RUST_EXTRA_PROBE_DIRS = (
+    Path("/usr/local/bin"),
+    Path("/opt/homebrew/bin"),
+)
 
 
 def _validate_git_remote_url(value: str) -> str:
@@ -283,11 +287,8 @@ def _detect_command_inventory() -> JsonDict:
     # this mirrors the codegraph detection pattern in services.py so Rust
     # tools installed via rustup are always visible in the command inventory.
     _RUST_TOOL_CANDIDATES: Dict[str, List[Path]] = {
-        tool: [
-            Path.home() / ".cargo" / "bin" / tool,
-            Path("/usr/local/bin") / tool,
-            Path("/opt/homebrew/bin") / tool,
-        ]
+        tool: [Path.home() / ".cargo" / "bin" / tool]
+        + [probe_dir / tool for probe_dir in _RUST_EXTRA_PROBE_DIRS]
         for tool in ("cargo", "rustc", "rustup")
     }
     for tool, candidates in _RUST_TOOL_CANDIDATES.items():
