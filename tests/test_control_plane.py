@@ -12477,3 +12477,138 @@ def test_register_machine_hardware_not_erased_on_re_register_without_resources_h
     refreshed = cp.get_machine(machine_id)
     # hardware column must be preserved from the prior registration
     assert refreshed.hardware["accelerator"] == "cuda"
+
+
+def _drive_task_to_open_with_environment_failure_history(cp, worker, *, max_attempts=1):
+    """Create a task, record an environment-class failure (heartbeat_offline) in
+    its history, then requeue it back to OPEN with its attempt budget exhausted.
+
+    Returns the task id. The resulting task reproduces the dispatcher state that
+    ``claim_task`` sees when a task has already burned its retry budget on
+    environment failures: OPEN, ``attempt_count == max_attempts``, with an
+    ``environment`` classification derivable from history.
+    """
+    task = cp.create_task(
+        "environment prerequisite repair candidate",
+        required_capabilities=["python"],
+        max_attempts=max_attempts,
+    )
+    cp.claim_task(task.id, worker.id, sync_beads=False)
+    cp.transition_task(
+        task.id,
+        TaskState.FAILED.value,
+        "dispatcher",
+        {"reason": "heartbeat_offline"},
+    )
+    # Requeue to OPEN while preserving the exhausted attempt budget so the next
+    # claim hits the exhausted-attempt terminal transition path.
+    cp.store.execute(
+        "UPDATE tasks SET state = ?, attempt_count = ?, owner_agent_id = NULL, "
+        "lease_id = NULL, leased_until = NULL, updated_at = ? WHERE id = ?",
+        (TaskState.OPEN.value, max_attempts, utcnow(), task.id),
+    )
+    return task.id
+
+
+def test_claim_exhausted_environment_failure_waits_on_repair_prerequisite(cp):
+    """claim_task on an exhausted task whose history is an environment failure
+    (heartbeat_offline) suspends the task to WAITING and spawns a durable
+    environment repair task with an ``environment_prerequisite`` origin rather
+    than dead-lettering otherwise-recoverable work."""
+    worker = register_agent(cp, "env-worker", ["python"])
+    task_id = _drive_task_to_open_with_environment_failure_history(cp, worker)
+
+    with pytest.raises(TransitionError, match="exhausted max_attempts"):
+        cp.claim_task(task_id, worker.id, sync_beads=False)
+
+    task = cp.get_task(task_id)
+    assert task.state == TaskState.WAITING.value
+    assert task.metadata.get("failure_class") == "environment"
+
+    repair_id = str(task.metadata.get("environment_repair_task_id") or "")
+    assert repair_id
+    assert repair_id in task.dependencies
+
+    repair = cp.get_task(repair_id)
+    origin = repair.metadata.get("origin") or {}
+    assert origin.get("type") == "environment_prerequisite"
+    assert origin.get("parent_task_id") == task_id
+
+
+def test_exhausted_environment_transition_detail_reports_waiting_reason(cp):
+    """The exhausted-attempt terminal transition detail for an environment
+    failure carries reason=waiting_on_environment_prerequisite (and is not
+    flagged as requiring manual repair)."""
+    worker = register_agent(cp, "env-worker", ["python"])
+    task = cp.create_task(
+        "environment prerequisite detail",
+        required_capabilities=["python"],
+        max_attempts=1,
+    )
+    cp.claim_task(task.id, worker.id, sync_beads=False)
+    cp.transition_task(
+        task.id,
+        TaskState.FAILED.value,
+        "dispatcher",
+        {"reason": "heartbeat_offline"},
+    )
+
+    target_state, detail = cp._exhausted_attempt_terminal_transition(
+        cp.get_task(task.id),
+        {"reason": "max attempts"},
+    )
+
+    assert target_state == TaskState.WAITING.value
+    assert detail["reason"] == "waiting_on_environment_prerequisite"
+    assert detail["failure_class"] == "environment"
+    assert detail["manual_repair_required"] is False
+    assert detail["repair_task_id"]
+
+
+def test_claim_exhausted_environment_failure_resets_attempt_count(cp):
+    """Suspending an exhausted environment failure to WAITING resets
+    attempt_count to 0 so the automatic retry after repair is not immediately
+    re-exhausted."""
+    worker = register_agent(cp, "env-worker", ["python"])
+    task_id = _drive_task_to_open_with_environment_failure_history(cp, worker)
+    assert cp.get_task(task_id).attempt_count == 1
+
+    with pytest.raises(TransitionError, match="exhausted max_attempts"):
+        cp.claim_task(task_id, worker.id, sync_beads=False)
+
+    assert cp.get_task(task_id).attempt_count == 0
+
+
+def test_claim_exhausted_environment_failure_repair_task_is_idempotent(cp):
+    """A second exhausted claim attempt reuses the existing environment repair
+    task instead of spawning a duplicate, and does not add the dependency
+    twice."""
+    worker = register_agent(cp, "env-worker", ["python"])
+    task_id = _drive_task_to_open_with_environment_failure_history(cp, worker)
+
+    with pytest.raises(TransitionError, match="exhausted max_attempts"):
+        cp.claim_task(task_id, worker.id, sync_beads=False)
+    first_repair_id = cp.get_task(task_id).metadata.get("environment_repair_task_id")
+    assert first_repair_id
+
+    # Requeue to OPEN with the exhausted budget again and re-attempt the claim.
+    cp.store.execute(
+        "UPDATE tasks SET state = ?, attempt_count = ?, owner_agent_id = NULL, "
+        "lease_id = NULL, leased_until = NULL, updated_at = ? WHERE id = ?",
+        (TaskState.OPEN.value, 1, utcnow(), task_id),
+    )
+    with pytest.raises(TransitionError, match="exhausted max_attempts"):
+        cp.claim_task(task_id, worker.id, sync_beads=False)
+
+    task = cp.get_task(task_id)
+    assert task.metadata.get("environment_repair_task_id") == first_repair_id
+    assert task.dependencies.count(first_repair_id) == 1
+
+    matching_repairs = [
+        candidate
+        for candidate in cp.list_tasks()
+        if (candidate.metadata.get("origin") or {}).get("parent_task_id") == task_id
+        and (candidate.metadata.get("origin") or {}).get("type")
+        == "environment_prerequisite"
+    ]
+    assert len(matching_repairs) == 1
