@@ -221,3 +221,108 @@ def test_nap_cycle_files_low_confidence_repair_task() -> None:
     ]
     assert len(repair_tasks) == 1
     assert repair_tasks[0].metadata["dream_repair"]["affected"]["tools"]
+
+
+# ---------------------------------------------------------------------------
+# Additional edge-case coverage tests
+# ---------------------------------------------------------------------------
+
+
+def test_existing_fingerprints_skips_non_mapping_metadata() -> None:
+    """Tasks whose metadata is not a Mapping are silently skipped."""
+
+    class BadMetaTask:
+        id = "task-bad"
+        metadata = "not-a-dict"
+
+    cp = FakeControlPlane(tasks=[BadMetaTask()])  # type: ignore[list-item]
+
+    report = file_low_confidence_repair_tasks(cp, [_candidate()])
+
+    assert report["created_count"] == 1
+
+
+def test_existing_fingerprints_reads_repair_sub_key() -> None:
+    """Fingerprint in dream_repair sub-key is also recognised for deduplication."""
+
+    fingerprint = "dreamrepair:" + "a" * 32
+    existing = FakeTask(
+        id="task-old",
+        metadata={
+            "origin": {
+                "type": DREAM_REPAIR_ORIGIN_TYPE,
+                "fingerprint": fingerprint,
+            },
+        },
+    )
+    cp = FakeControlPlane(tasks=[existing])
+    candidate = _candidate()
+    from mac.dream_repair_tasks import repair_fingerprint
+    from mac.dream_cycle_classifier import classify_candidate
+
+    classification = classify_candidate(candidate)
+    from mac.dream_repair_tasks import _affected_labels
+
+    affected = _affected_labels(candidate, classification)
+    real_fp = repair_fingerprint(candidate, classification, affected)
+    existing.metadata["origin"]["fingerprint"] = real_fp
+
+    report = file_low_confidence_repair_tasks(cp, [candidate])
+
+    assert report["deduped_count"] == 1
+    assert report["created_count"] == 0
+
+
+def test_affected_labels_ignores_non_mapping_area_entries() -> None:
+    """Non-Mapping entries in classification.areas are silently ignored."""
+    from mac.dream_repair_tasks import _affected_labels
+
+    classification = {"areas": ["not-a-dict", None, {"area_type": "tool", "area_name": "patch"}]}
+    candidate = _candidate()
+    affected = _affected_labels(candidate, classification)
+    assert "patch" in affected["tools"]
+
+
+def test_affected_labels_skips_empty_area_name() -> None:
+    """Areas with empty names are dropped."""
+    from mac.dream_repair_tasks import _affected_labels
+
+    classification = {"areas": [{"area_type": "skill", "area_name": ""}]}
+    candidate = _candidate(dimensions={})
+    affected = _affected_labels(candidate, classification)
+    assert affected["skills"] == []
+
+
+def test_task_title_truncates_more_than_three_labels() -> None:
+    """When more than three labels exist the title ends with ', ...'."""
+    from mac.dream_repair_tasks import _task_title, _affected_labels
+    from mac.dream_cycle_classifier import classify_candidate
+
+    candidate = _candidate(
+        dimensions={"skills": [{"name": s} for s in ("alpha", "beta", "gamma", "delta")]}
+    )
+    classification = classify_candidate(candidate)
+    affected = _affected_labels(candidate, classification)
+    affected["skills"] = ["alpha", "beta", "gamma", "delta"]
+    title = _task_title(candidate, affected)
+    assert title.endswith(", ...") or ", ..." in title
+
+
+def test_truncate_helper_adds_ellipsis() -> None:
+    """_truncate appends '...' when value exceeds the limit."""
+    from mac.dream_repair_tasks import _truncate
+
+    long_str = "x" * 200
+    result = _truncate(long_str, 50)
+    assert result.endswith("...")
+    assert len(result) == 50
+
+
+def test_candidate_evidence_skips_non_mapping_items() -> None:
+    """Non-Mapping items in evidence list are ignored."""
+    from mac.dream_repair_tasks import _candidate_evidence
+
+    candidate = {"evidence": ["not-a-dict", None, {"memory_id": "m1", "excerpt": "ok"}]}
+    result = _candidate_evidence(candidate, limit=10)
+    assert len(result) == 1
+    assert result[0]["memory_id"] == "m1"

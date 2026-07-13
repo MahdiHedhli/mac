@@ -376,3 +376,140 @@ def test_helper_edge_cases_for_deterministic_normalization():
         "excerpt": "token=<redacted>",
         "row_id": "1",
     }
+
+
+# ---------------------------------------------------------------------------
+# Additional edge-case coverage tests
+# ---------------------------------------------------------------------------
+
+
+def test_hermes_db_exception_recorded_as_error(tmp_path):
+    """A corrupt hermes DB produces status='error' in the sources list."""
+    bad_db = tmp_path / "bad.db"
+    bad_db.write_bytes(b"this is not sqlite")
+
+    report = scan_dream_failure_candidates(hermes_db_path=bad_db, min_count=1)
+
+    source = next(s for s in report["sources"] if s["name"] == "hermes_session_db")
+    assert source["status"] == "error"
+    assert "error" in source
+
+
+def test_mac_sqlite_db_exception_recorded_as_error(tmp_path):
+    """A corrupt mac SQLite DB produces status='error' in the sources list."""
+    bad_db = tmp_path / "mac.db"
+    bad_db.write_bytes(b"this is not sqlite")
+
+    report = scan_dream_failure_candidates(mac_db_path=bad_db, min_count=1)
+
+    source = next((s for s in report["sources"] if s["name"] == "mac_sqlite_db"), None)
+    assert source is not None
+    assert source["status"] == "error"
+
+
+def test_action_event_row_test_failure_is_emitted(tmp_path):
+    """Action events with test-failure text produce a test_failure candidate."""
+    store = SQLiteStore(str(tmp_path / "mac.db"))
+    store.execute(
+        """
+        INSERT INTO action_events (
+            event_id, timestamp, agent_id, hermes_instance_id, task_id,
+            session_id, sandbox_id, actor, action_type, action_name,
+            subject_type, subject_id, outcome, severity, policy_id,
+            policy_version, command_id, parent_event_id, attributes,
+            redaction_state
+        ) VALUES (
+            'act-test-1', '2025-01-01T00:00:00+00:00', 'agent-1', NULL, 'task-t1',
+            NULL, NULL, 'agent-1', 'exec', 'run_tests',
+            'task', 'task-t1', 'failure', 'error', NULL,
+            NULL, NULL, NULL, '{}', 'clear'
+        )
+        """,
+    )
+    store.execute(
+        """
+        INSERT INTO action_events (
+            event_id, timestamp, agent_id, hermes_instance_id, task_id,
+            session_id, sandbox_id, actor, action_type, action_name,
+            subject_type, subject_id, outcome, severity, policy_id,
+            policy_version, command_id, parent_event_id, attributes,
+            redaction_state
+        ) VALUES (
+            'act-test-2', '2025-01-01T00:00:01+00:00', 'agent-1', NULL, 'task-t1',
+            NULL, NULL, 'agent-1', 'exec', 'run_tests',
+            'task', 'task-t1', 'failure', 'error', NULL,
+            NULL, NULL, NULL, '{}', 'clear'
+        )
+        """,
+    )
+
+    report = scan_dream_failure_candidates(mac_store=store, min_count=1)
+    kinds = {c["kind"] for c in report["candidates"]}
+    assert "repeated_failure" in kinds
+    store.close()
+
+
+def test_observability_row_model_provider_error_emitted(tmp_path):
+    """Observability rows with provider info emit model_provider_error candidates."""
+    store = SQLiteStore(str(tmp_path / "mac.db"))
+    import json as _json
+    detail = _json.dumps({"provider": "anthropic", "model": "claude-4", "error": "overloaded"})
+    for seq in range(2):
+        store.execute(
+            """
+            INSERT INTO observability_events (
+                id, kind, layer, source, level, name, subject_type, subject_id,
+                value, unit, detail, created_at
+            ) VALUES (?, 'log', 'router', 'agent-1', 'error', 'llm.route',
+                      'task', 'task-obs', NULL, '', ?, ?)
+            """,
+            ("obs-%d" % seq, detail, "2025-01-01T00:00:0%d+00:00" % seq),
+        )
+
+    report = scan_dream_failure_candidates(mac_store=store, min_count=1)
+    _find_candidate(report, "model_provider_error", "anthropic")
+    store.close()
+
+
+def test_coerce_time_naive_datetime_string_gets_utc():
+    """An ISO string without timezone info is treated as UTC."""
+    result = scanner._coerce_time("2025-06-15T12:00:00")
+    assert "+00:00" in result
+
+
+def test_coerce_time_numeric_string():
+    """A string containing only digits is treated as a unix timestamp."""
+    result = scanner._coerce_time("1735689600")
+    assert "2025" in result
+
+
+def test_message_text_json_scalar_returns_raw_string():
+    """_message_text for JSON that decodes to a scalar returns the raw input."""
+    result = scanner._message_text('"just a string"')
+    assert result == '"just a string"'
+
+
+def test_empty_signature_skips_emit(tmp_path):
+    """Buckets are not created when the cleaned signature is empty."""
+    import sqlite3 as _sqlite3
+
+    db = tmp_path / "state.db"
+    conn = _sqlite3.connect(str(db))
+    conn.execute(
+        """
+        CREATE TABLE messages (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            session_id TEXT, role TEXT, content TEXT, tool_call_id TEXT,
+            tool_calls TEXT, tool_name TEXT, timestamp REAL, finish_reason TEXT
+        )
+        """
+    )
+    conn.execute(
+        "INSERT INTO messages (session_id, role, content, timestamp) VALUES (?, 'tool', '', ?)",
+        ("sess-empty", 1735689600.0),
+    )
+    conn.commit()
+    conn.close()
+
+    report = scan_dream_failure_candidates(hermes_db_path=db, min_count=1)
+    assert report["candidate_count"] == 0

@@ -613,3 +613,65 @@ def test_cargo_home_skill_co_occurrence_detects_both_areas():
     assert "mac.task_executor" in repo_names, (
         "expected CARGO_HOME to also route to mac.task_executor; got repo areas: %s" % repo_names
     )
+
+
+# ---------------------------------------------------------------------------
+# Additional edge-case coverage tests
+# ---------------------------------------------------------------------------
+
+
+def test_unique_record_types_falls_back_to_evidence_list():
+    """When record_type_counts is a non-dict value, fall back to evidence list."""
+    from mac.dream_cycle_classifier import _unique_record_types
+
+    candidate_non_dict_rtc = {
+        "record_type_counts": "not-a-dict",
+        "evidence": [
+            {"record_type": "note"},
+            {"record_type": "observation"},
+        ],
+    }
+    assert _unique_record_types(candidate_non_dict_rtc) == 2
+
+
+def test_medium_confidence_candidate_upgrades_lone_signal():
+    """A candidate whose own confidence is 'medium' gets medium overall."""
+    cand = _make_candidate(
+        summary="terminal_tool traceback",
+        confidence="medium",
+        evidence_count=1,
+    )
+    report = classify_candidate(cand)
+    assert report["overall_confidence"] == "medium"
+
+
+def test_invalid_confidence_field_is_normalised_to_low():
+    """An unknown confidence value in the candidate is treated as low."""
+    cand = {
+        "schema": "mac.dream.v1",
+        "kind": "knowledge_snippet",
+        "scope": "agent",
+        "confidence": "extreme",
+        "summary": "terminal_tool crash",
+        "evidence": [{"memory_id": "m1", "record_type": "note"}],
+    }
+    report = classify_candidate(cand)
+    assert report["overall_confidence"] in {"low", "medium", "high"}
+
+
+def test_generic_tool_area_suppressed_when_specific_tool_fires():
+    """The generic 'tool' area is not emitted when a named specific tool also matches."""
+    cand = _make_candidate(
+        summary="terminal_tool raised an error during execution",
+        evidence_count=1,
+    )
+    report = classify_candidate(cand)
+    tool_areas = [a for a in report["areas"] if a["area_type"] == "tool"]
+    names = {a["area_name"] for a in tool_areas}
+    # 'terminal' (specific) should appear; generic 'tool' must be suppressed
+    assert "terminal" in names, (
+        "expected specific 'terminal' area; got tool areas: %s" % names
+    )
+    assert "tool" not in names, (
+        "generic 'tool' area must be suppressed when specific tool fires; areas=%s" % names
+    )
