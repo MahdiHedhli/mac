@@ -21,6 +21,17 @@ from typing import Callable, Dict, List, Optional
 # in fleet_setup.py). Consumers pin plan compatibility against this value.
 ROLLOUT_PLAN_SCHEMA = "mac.openclaw_fleet_rollout.v1"
 
+# Sensible defaults for a staged rollout's safety gates. ``health_check``
+# gates promotion behind a per-node health probe (mirrors the health-gated
+# promote flow in rollout_service.py); ``rollback_policy`` selects what
+# happens to already-deployed nodes when a stage fails.
+DEFAULT_HEALTH_CHECK_GATE = "enabled"
+DEFAULT_ROLLBACK_POLICY = "auto"
+
+# Accepted values, exposed so consumers (and tests) can pin the contract.
+HEALTH_CHECK_GATES = ("enabled", "disabled")
+ROLLBACK_POLICIES = ("auto", "manual", "none")
+
 
 # ---------------------------------------------------------------------------
 # Data types
@@ -43,6 +54,9 @@ class RolloutPlan:
 
     version: str
     steps: List[RolloutPlanStep] = field(default_factory=list)
+    schema: str = ROLLOUT_PLAN_SCHEMA
+    health_check: str = DEFAULT_HEALTH_CHECK_GATE
+    rollback_policy: str = DEFAULT_ROLLBACK_POLICY
 
     # Derived helpers -------------------------------------------------------
 
@@ -85,6 +99,9 @@ def build_staged_rollout_plan(
     targets: List[Dict[str, str]],
     *,
     canary_count: int = 1,
+    health_check: str = DEFAULT_HEALTH_CHECK_GATE,
+    rollback_policy: str = DEFAULT_ROLLBACK_POLICY,
+    allow_empty: bool = False,
 ) -> RolloutPlan:
     """Build a staged deploy plan from a list of edge-node targets.
 
@@ -96,19 +113,52 @@ def build_staged_rollout_plan(
         version: Artifact version being rolled out.
         targets: Ordered list of ``{"node_id": ..., "host": ...}`` dicts.
         canary_count: Number of leading nodes to treat as canary.  Must be
-            >= 1 and <= len(targets).  Defaults to 1.
+            >= 1 and <= len(targets).  Defaults to 1.  Ignored when *targets*
+            is empty and *allow_empty* is ``True``.
+        health_check: Health-check gate for the plan; one of
+            :data:`HEALTH_CHECK_GATES`.  Defaults to
+            :data:`DEFAULT_HEALTH_CHECK_GATE`.
+        rollback_policy: Rollback policy for the plan; one of
+            :data:`ROLLBACK_POLICIES`.  Defaults to
+            :data:`DEFAULT_ROLLBACK_POLICY`.
+        allow_empty: When ``True`` an empty *targets* list yields a valid
+            zero-stage plan instead of raising.  Defaults to ``False`` so the
+            common "at least one node" contract is preserved.
 
     Returns:
-        A :class:`RolloutPlan` with all steps set to ``"planned"``.
+        A :class:`RolloutPlan` with all steps set to ``"planned"``.  The plan
+        carries the module schema identifier and the resolved health-check
+        gate and rollback policy.
 
     Raises:
-        ValueError: If *targets* is empty, *canary_count* is out of range,
-            or a target entry is missing required keys.
+        ValueError: If *version* is blank; if *targets* is empty and
+            *allow_empty* is ``False``; if *canary_count* is out of range for a
+            non-empty target list; if *health_check* or *rollback_policy* is
+            not a recognised value; or if a target entry is missing required
+            keys.
     """
     if not version or not version.strip():
         raise ValueError("rollout version is required")
+    if health_check not in HEALTH_CHECK_GATES:
+        raise ValueError(
+            "health_check must be one of %s" % (HEALTH_CHECK_GATES,)
+        )
+    if rollback_policy not in ROLLBACK_POLICIES:
+        raise ValueError(
+            "rollback_policy must be one of %s" % (ROLLBACK_POLICIES,)
+        )
+
     if not targets:
-        raise ValueError("at least one target node is required")
+        if not allow_empty:
+            raise ValueError("at least one target node is required")
+        return RolloutPlan(
+            version=version.strip(),
+            steps=[],
+            schema=ROLLOUT_PLAN_SCHEMA,
+            health_check=health_check,
+            rollback_policy=rollback_policy,
+        )
+
     canary_count = int(canary_count)
     if canary_count < 1:
         raise ValueError("canary_count must be at least 1")
@@ -128,7 +178,13 @@ def build_staged_rollout_plan(
         stage = "canary" if index < canary_count else "promote"
         steps.append(RolloutPlanStep(node_id=node_id, host=host, stage=stage, status="planned"))
 
-    return RolloutPlan(version=version.strip(), steps=steps)
+    return RolloutPlan(
+        version=version.strip(),
+        steps=steps,
+        schema=ROLLOUT_PLAN_SCHEMA,
+        health_check=health_check,
+        rollback_policy=rollback_policy,
+    )
 
 
 # ---------------------------------------------------------------------------

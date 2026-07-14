@@ -17,6 +17,11 @@ from __future__ import annotations
 import pytest
 
 from mac.openclaw_fleet_rollout import (
+    DEFAULT_HEALTH_CHECK_GATE,
+    DEFAULT_ROLLBACK_POLICY,
+    HEALTH_CHECK_GATES,
+    ROLLBACK_POLICIES,
+    ROLLOUT_PLAN_SCHEMA,
     RolloutPlan,
     RolloutPlanStep,
     RolloutResult,
@@ -543,3 +548,152 @@ def test_module_exposes_required_public_symbols() -> None:
     assert isinstance(RolloutPlan, type)
     assert isinstance(RolloutPlanStep, type)
     assert isinstance(RolloutResult, type)
+
+
+# ---------------------------------------------------------------------------
+# Task coverage (1): N nodes partition into correctly-sized stage batches
+# ---------------------------------------------------------------------------
+
+
+def test_partition_stage_batches_sum_to_node_count() -> None:
+    """Every node lands in exactly one stage batch; batches sum to N."""
+    for node_count in (1, 2, 5, 10):
+        node_ids = [f"n{i}" for i in range(node_count)]
+        plan = build_staged_rollout_plan("v1", _targets(*node_ids), canary_count=1)
+        assert len(plan.steps) == node_count
+        assert len(plan.canary_steps) + len(plan.promote_steps) == node_count
+
+
+def test_partition_batch_sizes_match_canary_count() -> None:
+    """Canary batch has exactly canary_count nodes; promote gets the rest."""
+    node_ids = [f"n{i}" for i in range(10)]
+    for canary_count in (1, 3, 7, 10):
+        plan = build_staged_rollout_plan(
+            "v1", _targets(*node_ids), canary_count=canary_count
+        )
+        assert len(plan.canary_steps) == canary_count
+        assert len(plan.promote_steps) == 10 - canary_count
+
+
+def test_partition_preserves_input_ordering_across_batches() -> None:
+    """Canary takes the leading nodes; promote keeps original order."""
+    node_ids = [f"n{i}" for i in range(6)]
+    plan = build_staged_rollout_plan("v1", _targets(*node_ids), canary_count=2)
+    assert [s.node_id for s in plan.canary_steps] == ["n0", "n1"]
+    assert [s.node_id for s in plan.promote_steps] == ["n2", "n3", "n4", "n5"]
+
+
+def test_partition_batches_are_disjoint() -> None:
+    """A node never appears in both the canary and promote batch."""
+    node_ids = [f"n{i}" for i in range(8)]
+    plan = build_staged_rollout_plan("v1", _targets(*node_ids), canary_count=3)
+    canary = {s.node_id for s in plan.canary_steps}
+    promote = {s.node_id for s in plan.promote_steps}
+    assert canary.isdisjoint(promote)
+    assert canary | promote == set(node_ids)
+
+
+# ---------------------------------------------------------------------------
+# Task coverage (2): returned plan carries the expected schema identifier
+# ---------------------------------------------------------------------------
+
+
+def test_plan_carries_expected_schema_identifier() -> None:
+    """The built plan exposes the module's schema identifier."""
+    plan = build_staged_rollout_plan("v1", _targets("a", "b"))
+    assert plan.schema == ROLLOUT_PLAN_SCHEMA
+    assert plan.schema == "mac.openclaw_fleet_rollout.v1"
+
+
+def test_plan_schema_follows_mac_module_version_convention() -> None:
+    """Schema follows the mac.<module>.vN convention used across the fleet."""
+    assert ROLLOUT_PLAN_SCHEMA.startswith("mac.")
+    assert ROLLOUT_PLAN_SCHEMA.rsplit(".", 1)[-1].startswith("v")
+
+
+def test_plan_schema_default_matches_module_constant() -> None:
+    """A directly-constructed plan defaults its schema to the constant."""
+    plan = RolloutPlan(version="v1")
+    assert plan.schema == ROLLOUT_PLAN_SCHEMA
+
+
+# ---------------------------------------------------------------------------
+# Task coverage (3): empty node list returns an empty/zero-stage plan
+# ---------------------------------------------------------------------------
+
+
+def test_empty_targets_allow_empty_returns_zero_stage_plan() -> None:
+    """An empty node list with allow_empty yields a valid zero-stage plan."""
+    plan = build_staged_rollout_plan("v1", [], allow_empty=True)
+    assert isinstance(plan, RolloutPlan)
+    assert plan.steps == []
+    assert plan.canary_steps == []
+    assert plan.promote_steps == []
+    assert plan.schema == ROLLOUT_PLAN_SCHEMA
+
+
+def test_empty_targets_zero_stage_plan_executes_without_error() -> None:
+    """Executing a zero-stage plan is a no-op that succeeds cleanly."""
+    plan = build_staged_rollout_plan("v1", [], allow_empty=True)
+    result = execute_staged_rollout(plan, deploy_fn=_always_ok)
+    assert result.succeeded == []
+    assert result.failed == []
+    assert result.skipped == []
+    assert result.ok is True
+
+
+def test_empty_targets_default_still_raises() -> None:
+    """Without allow_empty an empty list keeps the at-least-one-node contract."""
+    with pytest.raises(ValueError, match="target"):
+        build_staged_rollout_plan("v1", [])
+
+
+# ---------------------------------------------------------------------------
+# Task coverage (4): health-check gate and rollback-policy fields + defaults
+# ---------------------------------------------------------------------------
+
+
+def test_plan_has_health_check_and_rollback_fields_with_defaults() -> None:
+    """A built plan exposes both safety-gate fields with sensible defaults."""
+    plan = build_staged_rollout_plan("v1", _targets("a", "b"))
+    assert plan.health_check == DEFAULT_HEALTH_CHECK_GATE
+    assert plan.rollback_policy == DEFAULT_ROLLBACK_POLICY
+    assert plan.health_check == "enabled"
+    assert plan.rollback_policy == "auto"
+
+
+def test_default_gate_and_policy_are_recognised_values() -> None:
+    """Defaults are members of their respective accepted-value sets."""
+    assert DEFAULT_HEALTH_CHECK_GATE in HEALTH_CHECK_GATES
+    assert DEFAULT_ROLLBACK_POLICY in ROLLBACK_POLICIES
+
+
+def test_plan_gate_and_policy_are_overridable() -> None:
+    """Callers can override the health-check gate and rollback policy."""
+    plan = build_staged_rollout_plan(
+        "v1",
+        _targets("a", "b"),
+        health_check="disabled",
+        rollback_policy="manual",
+    )
+    assert plan.health_check == "disabled"
+    assert plan.rollback_policy == "manual"
+
+
+def test_plan_rejects_unknown_health_check_gate() -> None:
+    """An unrecognised health-check gate is rejected."""
+    with pytest.raises(ValueError, match="health_check"):
+        build_staged_rollout_plan("v1", _targets("a"), health_check="bogus")
+
+
+def test_plan_rejects_unknown_rollback_policy() -> None:
+    """An unrecognised rollback policy is rejected."""
+    with pytest.raises(ValueError, match="rollback_policy"):
+        build_staged_rollout_plan("v1", _targets("a"), rollback_policy="bogus")
+
+
+def test_direct_plan_construction_defaults_gate_and_policy() -> None:
+    """A directly-constructed plan defaults both gate fields too."""
+    plan = RolloutPlan(version="v1")
+    assert plan.health_check == DEFAULT_HEALTH_CHECK_GATE
+    assert plan.rollback_policy == DEFAULT_ROLLBACK_POLICY
