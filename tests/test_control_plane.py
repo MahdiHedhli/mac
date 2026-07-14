@@ -8868,6 +8868,146 @@ def test_expire_leases_exhausted_environment_failure_creates_repair_task(cp):
     assert repair.metadata["origin"]["parent_task_id"] == task.id
 
 
+def _exhaust_open_task_with_environment_failure(cp, task_id, *, attempts=1):
+    """Drive *task_id* to an OPEN state with an exhausted retry budget and an
+    environment-failure history (heartbeat_offline), matching the shape a
+    dispatcher-reopened task presents to ``claim_task`` after its attempts ran
+    out.  Returns nothing; callers inspect the task via the control plane."""
+    cp.transition_task(
+        task_id,
+        TaskState.BLOCKED.value,
+        "worker",
+        {"reason": "heartbeat_offline"},
+    )
+    cp.store.execute(
+        "UPDATE tasks SET state = ?, attempt_count = ?, owner_agent_id = NULL, "
+        "lease_id = NULL, leased_until = NULL, updated_at = ? WHERE id = ?",
+        (TaskState.OPEN.value, attempts, utcnow(), task_id),
+    )
+
+
+def test_claim_task_exhausted_environment_failure_transitions_to_waiting(cp):
+    """mac-repair: claiming a task whose attempts are exhausted and whose
+    history is an environment failure (heartbeat_offline) must not dead-letter
+    the work.  ``claim_task`` routes through
+    ``_exhausted_attempt_terminal_transition`` and moves the parent to WAITING
+    behind a fresh ``environment_prerequisite`` repair task, while still
+    refusing the claim with a TransitionError."""
+    worker = register_agent(cp, "claim-env", ["python"])
+    task = cp.create_task(
+        "claim env work", required_capabilities=["python"], max_attempts=1
+    )
+    _exhaust_open_task_with_environment_failure(cp, task.id)
+
+    with pytest.raises(TransitionError, match="exhausted max_attempts"):
+        cp.claim_task(task.id, worker.id)
+
+    waiting = cp.get_task(task.id)
+    assert waiting.state == TaskState.WAITING.value, (
+        "exhausted environment failure at claim time must produce WAITING, not FAILED"
+    )
+    assert waiting.metadata["failure_class"] == "environment"
+    assert len(waiting.dependencies) == 1
+    repair = cp.get_task(waiting.dependencies[0])
+    assert repair.metadata["origin"]["type"] == "environment_prerequisite"
+    assert repair.metadata["origin"]["parent_task_id"] == task.id
+    assert waiting.metadata["environment_repair_task_id"] == repair.id
+    assert "contract_repair_task_id" not in waiting.metadata
+
+
+def test_claim_task_exhausted_environment_failure_transition_detail_reason(cp):
+    """The terminal transition returned when ``claim_task`` suspends an
+    exhausted environment-failure task must carry
+    ``reason=waiting_on_environment_prerequisite`` (and not the contract
+    variant) so downstream tooling can distinguish the prerequisite kind.
+
+    ``claim_task`` reaches WAITING through the same
+    ``_exhausted_attempt_terminal_transition`` helper it calls before raising
+    the exhausted-attempt error; asserting on that helper's returned detail
+    verifies exactly the transition claim_task drives without depending on the
+    no-op collapse that occurs when the helper has already advanced the row to
+    WAITING before claim_task re-issues the transition."""
+    task = cp.create_task(
+        "claim env reason", required_capabilities=["python"], max_attempts=1
+    )
+    _exhaust_open_task_with_environment_failure(cp, task.id)
+
+    open_task = cp.get_task(task.id)
+    assert open_task.state == TaskState.OPEN.value
+    assert open_task.attempt_count >= open_task.max_attempts
+
+    target_state, detail = cp._exhausted_attempt_terminal_transition(
+        open_task, {"reason": "max attempts"}
+    )
+
+    assert target_state == TaskState.WAITING.value
+    assert detail["reason"] == "waiting_on_environment_prerequisite"
+    assert detail["manual_repair_required"] is False
+    assert detail["failure_class"] == "environment"
+    assert "repair_task_id" in detail
+
+    # The helper already advanced the row to WAITING behind the repair task it
+    # reported, mirroring the state claim_task leaves behind before it raises.
+    waiting = cp.get_task(task.id)
+    assert waiting.state == TaskState.WAITING.value
+    assert waiting.metadata["environment_repair_task_id"] == detail["repair_task_id"]
+
+
+def test_claim_task_exhausted_environment_failure_resets_attempt_count(cp):
+    """Suspending an exhausted environment-failure task at claim time resets
+    ``attempt_count`` to 0 so the retry after the repair task completes starts
+    with a full budget."""
+    worker = register_agent(cp, "claim-env-reset", ["python"])
+    task = cp.create_task(
+        "claim env reset", required_capabilities=["python"], max_attempts=1
+    )
+    _exhaust_open_task_with_environment_failure(cp, task.id, attempts=1)
+    assert cp.get_task(task.id).attempt_count == 1
+
+    with pytest.raises(TransitionError, match="exhausted max_attempts"):
+        cp.claim_task(task.id, worker.id)
+
+    waiting = cp.get_task(task.id)
+    assert waiting.state == TaskState.WAITING.value
+    assert waiting.attempt_count == 0, (
+        "attempt_count must reset to 0 when the task is suspended for repair"
+    )
+
+
+def test_claim_task_exhausted_environment_failure_reuses_repair_task(cp):
+    """A second exhausted claim attempt must reuse the existing
+    ``environment_repair_task_id`` rather than spawning a duplicate repair
+    task or a second dependency edge (idempotency)."""
+    worker = register_agent(cp, "claim-env-idem", ["python"])
+    task = cp.create_task(
+        "claim env idempotent", required_capabilities=["python"], max_attempts=1
+    )
+    _exhaust_open_task_with_environment_failure(cp, task.id)
+
+    with pytest.raises(TransitionError, match="exhausted max_attempts"):
+        cp.claim_task(task.id, worker.id)
+
+    first = cp.get_task(task.id)
+    first_repair_id = first.metadata["environment_repair_task_id"]
+    assert first.dependencies == [first_repair_id]
+
+    # Force the parent back to OPEN with an exhausted budget (as a later
+    # dispatcher pass would) and claim again; the second pass must be a no-op
+    # for repair-task creation.
+    cp.store.execute(
+        "UPDATE tasks SET state = ?, attempt_count = ?, updated_at = ? WHERE id = ?",
+        (TaskState.OPEN.value, 1, utcnow(), task.id),
+    )
+
+    with pytest.raises(TransitionError, match="exhausted max_attempts"):
+        cp.claim_task(task.id, worker.id)
+
+    second = cp.get_task(task.id)
+    assert second.metadata["environment_repair_task_id"] == first_repair_id
+    assert second.dependencies == [first_repair_id]
+    assert second.dependencies.count(first_repair_id) == 1
+
+
 def test_unique_active_lease_per_task_enforced_at_db_layer(cp):
     """mac-x5el: the partial UNIQUE index on leases (task_id WHERE
     status='active') must block a buggy second INSERT that would
