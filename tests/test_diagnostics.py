@@ -292,3 +292,90 @@ def test_stranded_replacements_check_ok_when_chain_ends_completed():
     assert findings and len(findings) == 1
     assert findings[0].severity == "ok"
     assert findings[0].detail["count"] == 0
+
+
+def test_finding_as_dict_shape_and_detail_is_copied():
+    """A Finding renders to the stable output dict and copies its detail.
+
+    ``as_dict`` is the per-finding wire shape consumed by ``summarize`` and the
+    ``mac diagnostics`` CLI, so its keys and defensive detail copy are part of
+    the diagnostics output contract.
+    """
+    detail = {"count": 2}
+    finding = diagnostics.Finding("c", "warn", "two things", detail)
+
+    rendered = finding.as_dict()
+    assert rendered == {
+        "check": "c",
+        "severity": "warn",
+        "summary": "two things",
+        "detail": {"count": 2},
+    }
+
+    # Mutating the rendered detail must not leak back into the source dict.
+    rendered["detail"]["count"] = 99
+    assert detail == {"count": 2}
+
+    # A finding with no explicit detail renders an empty dict, not None.
+    assert diagnostics.Finding("c", "ok", "fine").as_dict()["detail"] == {}
+
+
+def test_summarize_counts_and_ok_flag_reflect_severities():
+    """``summarize`` tallies every severity and only flips ``ok`` on errors."""
+    findings = [
+        diagnostics.Finding("a", "ok", "healthy"),
+        diagnostics.Finding("b", "warn", "degraded"),
+        diagnostics.Finding("b", "warn", "still degraded"),
+        diagnostics.Finding("c", "error", "broken"),
+    ]
+
+    report = diagnostics.summarize(findings)
+
+    assert report["schema"] == "mac.diagnostics.report.v1"
+    assert report["counts"] == {"ok": 1, "warn": 2, "error": 1}
+    assert report["ok"] is False
+    assert [f["severity"] for f in report["findings"]] == ["ok", "warn", "warn", "error"]
+    # The report advertises the registered check names, sorted, regardless of
+    # which findings were passed in.
+    assert report["checks"] == sorted(d.name for d in diagnostics.CHECKS)
+
+
+def test_summarize_of_empty_findings_is_ok_with_zeroed_counts():
+    """No findings is a healthy report: all counts zero and ``ok`` True."""
+    report = diagnostics.summarize([])
+    assert report["counts"] == {"ok": 0, "warn": 0, "error": 0}
+    assert report["ok"] is True
+    assert report["findings"] == []
+
+
+def test_summarize_ok_when_only_ok_and_warn_findings():
+    """Warnings alone do not fail the report; only errors flip ``ok``."""
+    findings = [
+        diagnostics.Finding("a", "ok", "healthy"),
+        diagnostics.Finding("b", "warn", "degraded"),
+    ]
+    report = diagnostics.summarize(findings)
+    assert report["counts"] == {"ok": 1, "warn": 1, "error": 0}
+    assert report["ok"] is True
+
+
+def test_report_marks_not_ok_when_a_check_raises():
+    """A broken check produces an error finding that flips the report ``ok``.
+
+    This is the end-to-end output path: a raising check is isolated into an
+    ``error`` Finding, which ``summarize`` must count and surface as ``ok`` False.
+    """
+    bad = diagnostics.Diagnostic(
+        "boom-output", "always raises", lambda cp: (_ for _ in ()).throw(RuntimeError("kaboom"))
+    )
+    diagnostics.CHECKS.append(bad)
+    try:
+        cp = ControlPlane.in_memory()
+        report = diagnostics.summarize(diagnostics.run_diagnostics(cp))
+        assert report["counts"]["error"] >= 1
+        assert report["ok"] is False
+        boom = [f for f in report["findings"] if f["check"] == "boom-output"]
+        assert boom and boom[0]["severity"] == "error"
+        assert "kaboom" in boom[0]["summary"]
+    finally:
+        diagnostics.CHECKS.remove(bad)
