@@ -873,6 +873,7 @@ class CrashReportResolve(BaseModel):
 class AgentReflectRequest(BaseModel):
     recipient_agent_id: Optional[str] = None
     request_id: Optional[str] = None
+    query: Optional[str] = None
 
 
 class LeaseRenewRequest(BaseModel):
@@ -5726,6 +5727,7 @@ def create_app(
             agent_id,
             recipient_agent_id=body.recipient_agent_id,
             request_id=body.request_id,
+            query=body.query,
         )
 
     @app.post("/agents/{agent_id}/claim-next")

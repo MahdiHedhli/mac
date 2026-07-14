@@ -11899,6 +11899,7 @@ class ControlPlane:
         *,
         recipient_agent_id: Optional[str] = None,
         request_id: Optional[str] = None,
+        query: Optional[str] = None,
         reflect_timeout: float = 30.0,
     ) -> JsonDict:
         agent = self.get_agent(agent_id)
@@ -11919,7 +11920,7 @@ class ControlPlane:
         # Send a runtime reflect request to the target agent over the AgentBus.
         # The agent worker processes this request through its own runtime and
         # publishes a REFLECT_RESULT_TOPIC response back to the requester.
-        deep_query = (
+        deep_query = query or (
             "Reflection request: in under 250 words describe (1) who you are "
             "per your soul/memory, (2) custom scripts, cron jobs, or local "
             "automation on YOUR host (~/.hermes and beyond) an operator should "

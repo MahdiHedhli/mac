@@ -2150,6 +2150,7 @@ def cmd_agent_reflect(args: argparse.Namespace) -> None:
             args.agent_id,
             recipient_agent_id=args.recipient_agent_id,
             request_id=args.request_id,
+            query=args.query,
         )
     )
 
@@ -5448,6 +5449,9 @@ def build_parser() -> argparse.ArgumentParser:
     agent_reflect.add_argument("agent_id")
     agent_reflect.add_argument("--recipient-agent-id")
     agent_reflect.add_argument("--request-id")
+    agent_reflect.add_argument(
+        "--query", help="custom query to send to the agent runtime"
+    )
     _set(cmd_agent_reflect, agent_reflect)
 
     agent_hardware = agent.add_parser(

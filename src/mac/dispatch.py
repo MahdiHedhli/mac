@@ -1114,6 +1114,7 @@ class RemoteDispatch:
         *,
         recipient_agent_id: Optional[str] = None,
         request_id: Optional[str] = None,
+        query: Optional[str] = None,
     ) -> _Dictish:
         return _Dictish(
             self._post(
@@ -1122,6 +1123,7 @@ class RemoteDispatch:
                     {
                         "recipient_agent_id": recipient_agent_id,
                         "request_id": request_id,
+                        "query": query,
                     }
                 ),
             )
