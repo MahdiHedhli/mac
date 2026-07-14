@@ -43,6 +43,17 @@ class RolloutPlan:
 
     version: str
     steps: List[RolloutPlanStep] = field(default_factory=list)
+    # Plan schema identifier. Consumers pin plan compatibility against this
+    # value; defaults to the module-level :data:`ROLLOUT_PLAN_SCHEMA`.
+    schema: str = ROLLOUT_PLAN_SCHEMA
+    # Health-check gate: when True the executor runs ``health_fn`` after each
+    # canary step before promotion. Enabled by default so a bad canary halts
+    # the rollout rather than silently promoting fleet-wide.
+    health_check_gate: bool = True
+    # Rollback policy applied when a stage fails. ``"on-failure"`` (the
+    # default) stops the rollout and leaves remaining nodes untouched;
+    # ``"manual"`` and ``"none"`` are recognised alternatives.
+    rollback_policy: str = "on-failure"
 
     # Derived helpers -------------------------------------------------------
 
@@ -53,6 +64,16 @@ class RolloutPlan:
     @property
     def promote_steps(self) -> List[RolloutPlanStep]:
         return [s for s in self.steps if s.stage == "promote"]
+
+    @property
+    def is_empty(self) -> bool:
+        """True when the plan has no steps (a zero-stage plan)."""
+        return not self.steps
+
+    @property
+    def stage_count(self) -> int:
+        """Number of distinct, populated stages in the plan (0, 1 or 2)."""
+        return len({s.stage for s in self.steps})
 
     def step_for_node(self, node_id: str) -> Optional[RolloutPlanStep]:
         for step in self.steps:
@@ -85,6 +106,8 @@ def build_staged_rollout_plan(
     targets: List[Dict[str, str]],
     *,
     canary_count: int = 1,
+    health_check_gate: bool = True,
+    rollback_policy: str = "on-failure",
 ) -> RolloutPlan:
     """Build a staged deploy plan from a list of edge-node targets.
 
@@ -98,17 +121,34 @@ def build_staged_rollout_plan(
         canary_count: Number of leading nodes to treat as canary.  Must be
             >= 1 and <= len(targets).  Defaults to 1.
 
+    An empty *targets* list is not an error: it yields an empty
+    (zero-stage) plan whose ``steps`` list is empty.  This lets callers
+    build a plan for a dynamically-discovered fleet without special-casing
+    the "no nodes yet" boundary.
+
+    Args:
+        health_check_gate: Recorded on the plan; when True the executor runs
+            ``health_fn`` after canary steps before promoting.  Defaults True.
+        rollback_policy: Recorded on the plan; defaults to ``"on-failure"``.
+
     Returns:
-        A :class:`RolloutPlan` with all steps set to ``"planned"``.
+        A :class:`RolloutPlan` with all steps set to ``"planned"``.  An empty
+        *targets* list returns a plan with no steps.
 
     Raises:
-        ValueError: If *targets* is empty, *canary_count* is out of range,
-            or a target entry is missing required keys.
+        ValueError: If *version* is blank, *canary_count* is out of range for
+            a non-empty target list, or a target entry is missing required
+            keys.
     """
     if not version or not version.strip():
         raise ValueError("rollout version is required")
     if not targets:
-        raise ValueError("at least one target node is required")
+        return RolloutPlan(
+            version=version.strip(),
+            steps=[],
+            health_check_gate=bool(health_check_gate),
+            rollback_policy=rollback_policy,
+        )
     canary_count = int(canary_count)
     if canary_count < 1:
         raise ValueError("canary_count must be at least 1")
@@ -128,7 +168,12 @@ def build_staged_rollout_plan(
         stage = "canary" if index < canary_count else "promote"
         steps.append(RolloutPlanStep(node_id=node_id, host=host, stage=stage, status="planned"))
 
-    return RolloutPlan(version=version.strip(), steps=steps)
+    return RolloutPlan(
+        version=version.strip(),
+        steps=steps,
+        health_check_gate=bool(health_check_gate),
+        rollback_policy=rollback_policy,
+    )
 
 
 # ---------------------------------------------------------------------------
@@ -195,7 +240,7 @@ def execute_staged_rollout(
             halted = True
             continue
 
-        if step.stage == "canary" and health_fn is not None:
+        if step.stage == "canary" and plan.health_check_gate and health_fn is not None:
             healthy = health_fn(step)
             if not healthy:
                 step.status = "failed"
