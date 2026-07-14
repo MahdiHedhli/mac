@@ -402,6 +402,68 @@ def test_validate_pass_when_native_has_compiler(tmp_path: Path):
     assert cc_check["status"] == "pass"
 
 
+def _make_cargo_home(tmp_path: Path) -> Path:
+    """Create a fake CARGO_HOME containing an executable cargo binary."""
+    cargo_home = tmp_path / "cargo_home"
+    (cargo_home / "bin").mkdir(parents=True)
+    cargo_bin = cargo_home / "bin" / "cargo"
+    cargo_bin.write_text("#!/bin/sh\necho cargo\n")
+    cargo_bin.chmod(0o755)
+    return cargo_home
+
+
+def test_validate_cargo_pass_when_cargo_in_cargo_home(tmp_path: Path):
+    (tmp_path / "Cargo.toml").write_text("[package]\nname = 'foo'\n")
+    cargo_home = _make_cargo_home(tmp_path)
+    c = derive_environment_contract(tmp_path)
+    c = validate_environment_contract(
+        c, has_c_compiler=True, cargo_home=str(cargo_home)
+    )
+    cargo_check = next(ch for ch in c["preflight"]["checks"] if ch["name"] == "cargo")
+    assert cargo_check["status"] == "pass"
+    assert "cargo found" in cargo_check["message"]
+
+
+def test_validate_cargo_warn_when_cargo_missing(tmp_path: Path):
+    (tmp_path / "Cargo.toml").write_text("[package]\nname = 'foo'\n")
+    cargo_home = tmp_path / "empty_cargo_home"
+    cargo_home.mkdir()
+    c = derive_environment_contract(tmp_path)
+    c = validate_environment_contract(
+        c, has_c_compiler=True, cargo_home=str(cargo_home)
+    )
+    cargo_check = next(ch for ch in c["preflight"]["checks"] if ch["name"] == "cargo")
+    assert cargo_check["status"] == "warn"
+    assert "cargo not found" in cargo_check["message"]
+    # A missing cargo is a warn, not a fail, so overall stays non-fail here.
+    assert c["preflight"]["status"] in ("warn", "pass")
+
+
+def test_validate_cargo_check_absent_without_cargo_signal(tmp_path: Path):
+    # binding.gyp triggers native_build but there is no Cargo.toml signal,
+    # so no cargo preflight check should be emitted.
+    (tmp_path / "binding.gyp").write_text("{}")
+    cargo_home = _make_cargo_home(tmp_path)
+    c = derive_environment_contract(tmp_path)
+    c = validate_environment_contract(
+        c, has_c_compiler=True, cargo_home=str(cargo_home)
+    )
+    cargo_check = next(
+        (ch for ch in c["preflight"]["checks"] if ch["name"] == "cargo"), None
+    )
+    assert cargo_check is None
+
+
+def test_validate_cargo_auto_detect_via_environ(tmp_path: Path, monkeypatch):
+    (tmp_path / "Cargo.toml").write_text("[package]\nname = 'foo'\n")
+    cargo_home = _make_cargo_home(tmp_path)
+    monkeypatch.setenv("CARGO_HOME", str(cargo_home))
+    c = derive_environment_contract(tmp_path)
+    c = validate_environment_contract(c, has_c_compiler=True)
+    cargo_check = next(ch for ch in c["preflight"]["checks"] if ch["name"] == "cargo")
+    assert cargo_check["status"] == "pass"
+
+
 def test_validate_no_checks_when_no_constraints(empty_repo: Path):
     c = derive_environment_contract(empty_repo)
     c = validate_environment_contract(c)

@@ -66,6 +66,7 @@ Usage example::
 from __future__ import annotations
 
 import json
+import os
 import re
 import shutil
 from pathlib import Path
@@ -184,6 +185,7 @@ def validate_environment_contract(
     python_version: Optional[str] = None,
     pnpm_version: Optional[str] = None,
     has_c_compiler: Optional[bool] = None,
+    cargo_home: Optional[str] = None,
 ) -> JsonDict:
     """Run preflight checks against the current sandbox environment.
 
@@ -208,6 +210,12 @@ def validate_environment_contract(
     has_c_compiler:
         Whether a C compiler is available.  ``None`` = auto-detect via
         ``shutil.which("gcc")`` / ``shutil.which("clang")``.
+    cargo_home:
+        Cargo installation root used to locate ``$CARGO_HOME/bin/cargo``.
+        ``None`` = auto-detect via ``os.environ.get("CARGO_HOME",
+        os.path.expanduser("~/.cargo"))``.  Only consulted when
+        ``native_build.required`` is True and a ``Cargo.toml`` signal is
+        present.
 
     Returns
     -------
@@ -266,6 +274,35 @@ def validate_environment_contract(
                     "Node headers — rebuild the sandbox image or install build-essential"
                 ),
             })
+
+        # --- Cargo (Rust) toolchain when Cargo.toml signals a native build ---
+        signals = nb.get("signals") or []
+        cargo_signal = any("Cargo.toml" in str(sig) for sig in signals)
+        if cargo_signal:
+            if cargo_home is None:
+                cargo_home = os.environ.get(
+                    "CARGO_HOME", os.path.expanduser("~/.cargo")
+                )
+            cargo_bin = Path(cargo_home) / "bin" / "cargo"
+            if cargo_bin.is_file() and os.access(str(cargo_bin), os.X_OK):
+                checks.append({
+                    "name": "cargo",
+                    "status": "pass",
+                    "message": (
+                        "cargo found in CARGO_HOME (%s)" % cargo_bin
+                    ),
+                })
+            else:
+                checks.append({
+                    "name": "cargo",
+                    "status": "warn",
+                    "message": (
+                        "cargo not found in CARGO_HOME (%s) — tasks requiring "
+                        "cargo may fail; declare cargo in "
+                        "toolchain.required_commands so the sandbox toolchain "
+                        "setup symlinks it into PATH" % cargo_bin
+                    ),
+                })
 
     statuses = {c["status"] for c in checks}
     if "fail" in statuses:

@@ -135,3 +135,19 @@ into `MAC_TOOLCHAIN_BIN`, then calls `mac_refresh_sandbox_path` so the updated
    `ls -la $MAC_TOOLCHAIN_BIN/cargo`.
 4. If the binary is still missing, inspect `$MAC_TASK_WORKSPACE/mac-toolchain.log`
    for errors from the install step.
+
+**Consult the contract preflight output first:**
+`validate_environment_contract` (in `src/mac/environment_contract.py`) now emits
+a dedicated `cargo` preflight check whenever `native_build.required` is True and
+the `native_build.signals` include a `Cargo.toml` detection. The check reports:
+
+- `pass` — `cargo` was found at `$CARGO_HOME/bin/cargo` (defaulting to
+  `~/.cargo/bin/cargo`) and is executable.
+- `warn` — `cargo` was not found in `CARGO_HOME`; tasks requiring cargo may fail
+  until the toolchain is provisioned (see the fix checklist above).
+
+Before debugging a missing-cargo failure, inspect the contract's
+`preflight.checks` for the `cargo` entry: a `warn` status confirms the toolchain
+gap up front, so you can declare `cargo` in `toolchain.required_commands` (or run
+`mac_sandbox_toolchain_setup`) instead of re-discovering the problem through a
+`command not found: cargo` failure mid-task.
