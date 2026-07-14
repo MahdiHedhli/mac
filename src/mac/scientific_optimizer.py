@@ -150,8 +150,8 @@ def validate_policy_parameters(parameters: Any) -> Dict[str, Any]:
             normalized[key] = value
         elif kind == "review_mode":
             mode = str(value or "").strip().lower()
-            if mode not in {"standard", "blind"}:
-                raise ValidationError("review_mode must be standard or blind")
+            if mode not in {"standard", "blind", "same_agent"}:
+                raise ValidationError("review_mode must be standard, blind, or same_agent")
             normalized[key] = mode
     return normalized
 
@@ -1900,6 +1900,7 @@ class ScientificOptimizerService:
                 experiment_id=experiment_id,
                 arm=arm,
                 blind=review_mode == "blind",
+                same_agent=(review_mode == "same_agent"),
                 hypothesis=hypothesis,
                 assigned_by="scientific-optimizer",
             )
