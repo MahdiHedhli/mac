@@ -543,3 +543,235 @@ def test_module_exposes_required_public_symbols() -> None:
     assert isinstance(RolloutPlan, type)
     assert isinstance(RolloutPlanStep, type)
     assert isinstance(RolloutResult, type)
+
+
+# ---------------------------------------------------------------------------
+# Target-set holds
+# ---------------------------------------------------------------------------
+
+from mac.openclaw_fleet_rollout import (  # noqa: E402
+    HoldKey,
+    HoldSetResult,
+    RolloutHoldLedger,
+)
+
+
+def test_hold_key_equality_by_owner_and_reason() -> None:
+    assert HoldKey("op", "maint") == HoldKey("op", "maint")
+    assert HoldKey("op", "maint") != HoldKey("op", "drain")
+    assert HoldKey("op", "maint") != HoldKey("other", "maint")
+
+
+def test_apply_hold_set_holds_every_node() -> None:
+    ledger = RolloutHoldLedger()
+    result = ledger.apply_hold_set(["a", "b", "c"], owner="op", reason="maint")
+    assert result.changed == ["a", "b", "c"]
+    assert result.unchanged == []
+    assert ledger.held_nodes() == ["a", "b", "c"]
+    assert all(ledger.is_held(n) for n in ("a", "b", "c"))
+
+
+def test_apply_hold_set_is_idempotent_replay() -> None:
+    ledger = RolloutHoldLedger()
+    ledger.apply_hold_set(["a", "b"], owner="op", reason="maint")
+    replay = ledger.apply_hold_set(["a", "b"], owner="op", reason="maint")
+    assert replay.changed == []
+    assert replay.unchanged == ["a", "b"]
+    assert replay.no_op is True
+    assert ledger.held_nodes() == ["a", "b"]
+
+
+def test_apply_hold_set_partial_replay_reports_split() -> None:
+    ledger = RolloutHoldLedger()
+    ledger.apply_hold_set(["a"], owner="op", reason="maint")
+    result = ledger.apply_hold_set(["a", "b"], owner="op", reason="maint")
+    assert result.changed == ["b"]
+    assert result.unchanged == ["a"]
+    assert result.no_op is False
+
+
+def test_apply_hold_set_atomic_on_invalid_node() -> None:
+    ledger = RolloutHoldLedger()
+    with pytest.raises(ValueError, match="empty node_id"):
+        ledger.apply_hold_set(["a", "", "c"], owner="op", reason="maint")
+    # Atomic: no node was held because validation ran before any mutation.
+    assert ledger.held_nodes() == []
+
+
+def test_apply_hold_set_requires_owner() -> None:
+    ledger = RolloutHoldLedger()
+    with pytest.raises(ValueError, match="owner"):
+        ledger.apply_hold_set(["a"], owner="  ", reason="maint")
+
+
+def test_apply_hold_set_requires_reason() -> None:
+    ledger = RolloutHoldLedger()
+    with pytest.raises(ValueError, match="reason"):
+        ledger.apply_hold_set(["a"], owner="op", reason="")
+
+
+def test_apply_hold_set_strips_whitespace() -> None:
+    ledger = RolloutHoldLedger()
+    ledger.apply_hold_set([" a ", "b"], owner=" op ", reason=" maint ")
+    assert ledger.held_nodes() == ["a", "b"]
+    assert ledger.holds_on("a") == [HoldKey("op", "maint")]
+
+
+def test_release_hold_set_frees_nodes() -> None:
+    ledger = RolloutHoldLedger()
+    ledger.apply_hold_set(["a", "b"], owner="op", reason="maint")
+    result = ledger.release_hold_set(["a", "b"], owner="op", reason="maint")
+    assert result.changed == ["a", "b"]
+    assert ledger.held_nodes() == []
+
+
+def test_release_hold_set_absent_is_no_op() -> None:
+    ledger = RolloutHoldLedger()
+    result = ledger.release_hold_set(["a"], owner="op", reason="maint")
+    assert result.changed == []
+    assert result.unchanged == ["a"]
+    assert result.no_op is True
+
+
+def test_release_preserves_pre_existing_hold_from_other_owner() -> None:
+    ledger = RolloutHoldLedger()
+    ledger.apply_hold_set(["a"], owner="op", reason="maint")
+    ledger.apply_hold_set(["a"], owner="auditor", reason="freeze")
+    # op releases its hold; the auditor's hold must survive.
+    ledger.release_hold_set(["a"], owner="op", reason="maint")
+    assert ledger.is_held("a") is True
+    assert ledger.holds_on("a") == [HoldKey("auditor", "freeze")]
+    # once the last hold clears, the node is free.
+    ledger.release_hold_set(["a"], owner="auditor", reason="freeze")
+    assert ledger.is_held("a") is False
+
+
+def test_release_preserves_hold_under_different_reason() -> None:
+    ledger = RolloutHoldLedger()
+    ledger.apply_hold_set(["a"], owner="op", reason="maint")
+    ledger.apply_hold_set(["a"], owner="op", reason="drain")
+    ledger.release_hold_set(["a"], owner="op", reason="maint")
+    assert ledger.holds_on("a") == [HoldKey("op", "drain")]
+
+
+def test_release_hold_set_atomic_on_invalid_node() -> None:
+    ledger = RolloutHoldLedger()
+    ledger.apply_hold_set(["a", "b"], owner="op", reason="maint")
+    with pytest.raises(ValueError, match="empty node_id"):
+        ledger.release_hold_set(["a", ""], owner="op", reason="maint")
+    # Nothing released because validation ran before mutation.
+    assert ledger.held_nodes() == ["a", "b"]
+
+
+def test_release_hold_set_requires_owner_and_reason() -> None:
+    ledger = RolloutHoldLedger()
+    with pytest.raises(ValueError, match="owner"):
+        ledger.release_hold_set(["a"], owner="", reason="maint")
+    with pytest.raises(ValueError, match="reason"):
+        ledger.release_hold_set(["a"], owner="op", reason="")
+
+
+def test_holds_on_returns_sorted_copy() -> None:
+    ledger = RolloutHoldLedger()
+    ledger.apply_hold_set(["a"], owner="zeta", reason="z")
+    ledger.apply_hold_set(["a"], owner="alpha", reason="a")
+    holds = ledger.holds_on("a")
+    assert holds == [HoldKey("alpha", "a"), HoldKey("zeta", "z")]
+    # mutating the returned list does not affect the ledger.
+    holds.clear()
+    assert len(ledger.holds_on("a")) == 2
+
+
+def test_hold_set_result_no_op_property() -> None:
+    assert HoldSetResult(owner="op", reason="m", unchanged=["a"]).no_op is True
+    assert HoldSetResult(owner="op", reason="m", changed=["a"]).no_op is False
+
+
+# ---------------------------------------------------------------------------
+# execute_staged_rollout – hold integration
+# ---------------------------------------------------------------------------
+
+
+def test_execute_skips_held_node_and_marks_held() -> None:
+    ledger = RolloutHoldLedger()
+    ledger.apply_hold_set(["p1"], owner="op", reason="maint")
+    plan = build_staged_rollout_plan("v1", _targets("c1", "p1", "p2"), canary_count=1)
+    result = execute_staged_rollout(plan, deploy_fn=_always_ok, hold_ledger=ledger)
+    assert result.held == ["p1"]
+    assert set(result.succeeded) == {"c1", "p2"}
+    assert plan.step_for_node("p1").status == "held"
+    assert result.ok
+
+
+def test_execute_held_node_is_never_deployed() -> None:
+    ledger = RolloutHoldLedger()
+    ledger.apply_hold_set(["p1"], owner="op", reason="maint")
+    plan = build_staged_rollout_plan("v1", _targets("c1", "p1", "p2"), canary_count=1)
+    deployed: list[str] = []
+
+    def deploy_fn(step: RolloutPlanStep) -> bool:
+        deployed.append(step.node_id)
+        return True
+
+    execute_staged_rollout(plan, deploy_fn=deploy_fn, hold_ledger=ledger)
+    assert "p1" not in deployed
+    assert set(deployed) == {"c1", "p2"}
+
+
+def test_execute_held_canary_does_not_block_promote() -> None:
+    ledger = RolloutHoldLedger()
+    ledger.apply_hold_set(["c1"], owner="op", reason="maint")
+    plan = build_staged_rollout_plan("v1", _targets("c1", "p1"), canary_count=1)
+    result = execute_staged_rollout(
+        plan, deploy_fn=_always_ok, health_fn=_always_ok, hold_ledger=ledger
+    )
+    assert result.held == ["c1"]
+    assert result.succeeded == ["p1"]
+    assert result.ok
+
+
+def test_execute_held_node_skipped_in_simulate_mode() -> None:
+    ledger = RolloutHoldLedger()
+    ledger.apply_hold_set(["p1"], owner="op", reason="maint")
+    plan = build_staged_rollout_plan("v1", _targets("c1", "p1"), canary_count=1)
+    result = execute_staged_rollout(
+        plan, deploy_fn=_always_ok, simulate=True, hold_ledger=ledger
+    )
+    assert result.held == ["p1"]
+    assert result.succeeded == ["c1"]
+    assert plan.step_for_node("p1").status == "held"
+
+
+def test_execute_held_node_still_held_after_deploy_failure_halts() -> None:
+    ledger = RolloutHoldLedger()
+    ledger.apply_hold_set(["p2"], owner="op", reason="maint")
+    plan = build_staged_rollout_plan("v1", _targets("c1", "p1", "p2", "p3"), canary_count=1)
+    fail_nodes = {"p1"}
+
+    def deploy_fn(step: RolloutPlanStep) -> bool:
+        return step.node_id not in fail_nodes
+
+    result = execute_staged_rollout(plan, deploy_fn=deploy_fn, hold_ledger=ledger)
+    # p1 fails, p3 is skipped by the halt, p2 stays held regardless of order.
+    assert result.failed == ["p1"]
+    assert result.held == ["p2"]
+    assert result.skipped == ["p3"]
+    assert not result.ok
+
+
+def test_execute_without_ledger_reports_no_held() -> None:
+    plan = build_staged_rollout_plan("v1", _targets("c1", "p1"), canary_count=1)
+    result = execute_staged_rollout(plan, deploy_fn=_always_ok)
+    assert result.held == []
+
+
+def test_rollout_result_default_held_list_is_empty() -> None:
+    assert RolloutResult(version="v1").held == []
+
+
+def test_module_exposes_hold_symbols() -> None:
+    import mac.openclaw_fleet_rollout as module
+
+    for name in ("HoldKey", "HoldSetResult", "RolloutHoldLedger"):
+        assert hasattr(module, name), f"missing hold symbol: {name}"
+    assert isinstance(module.RolloutHoldLedger, type)
