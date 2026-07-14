@@ -1785,3 +1785,244 @@ class TestPlatformTargetsForHermesFilters:
         # Only the slack binding should be returned; the discord binding triggers line 510 continue
         assert len(targets) == 1
         assert targets[0]["platform"] == "slack"
+
+
+# ---------------------------------------------------------------------------
+# Focused edge-case coverage for the enumerated notifier_service regions.
+#
+# These tests assert observable behaviour (arguments passed to the injected
+# callbacks, returned target shapes, delivery counts) for the exact code paths
+# named in the task: the deliver_pending claim-skip continue, the empty
+# agent_id skip in _deliver_notification, the Slack external_id prefix
+# normalisation, the non-slack/telegram short-circuit in
+# _enqueue_openclaw_delivery, the configured-target channel-mismatch skip, the
+# platform_binding_id / hermes_instance_id / implicit-platform branches of
+# _targets_for_channel, and the multi-binding fan-out in _platform_targets.
+# ---------------------------------------------------------------------------
+
+
+class TestNotifierCoverageEdgeCases:
+    def test_deliver_pending_continue_on_already_claimed_row(self, cp):
+        """deliver_pending 'continue's when _claim_notification returns False."""
+        notifiers, sent = _make_notifiers_plain(cp)
+        _, _, agent, _ = _setup_platform_infra(cp, "edgeclaim")
+        notifiers.configure_channel(
+            "edge-claim", "slack", target={"agent_id": agent.id, "external_id": "ext-x"}
+        )
+        _make_notification(cp, channels=["slack"])
+
+        with patch.object(notifiers, "_claim_notification", return_value=False) as claim:
+            result = notifiers.deliver_pending()
+
+        assert claim.called
+        assert result["delivered"] == 0
+        assert result["skipped"] == 0
+        assert sent == []
+
+    def test_deliver_notification_skips_target_with_blank_agent_id(self, cp):
+        """A target whose agent_id is blank is skipped inside _deliver_notification."""
+        notifiers, sent = _make_notifiers_plain(cp)
+        notification = _make_notification(cp, channels=["hermes"])
+
+        with patch.object(
+            notifiers,
+            "_configured_targets",
+            return_value=[{"agent_id": "   ", "channel_type": "hermes"}],
+        ):
+            message_ids = notifiers._deliver_notification(notification)
+
+        assert message_ids == []
+        assert sent == []
+
+    def test_slack_plain_external_id_normalised_to_channel_prefix(self, cp):
+        """A raw Slack id is rewritten with a 'channel:' prefix before enqueue."""
+        captured = {}
+
+        def _spy_enqueue(target, body, **kwargs):
+            captured["target"] = target
+            captured["kwargs"] = kwargs
+            from mac.models import HumanMessageDelivery
+            delivery = HumanMessageDelivery(
+                id=new_id("delivery"),
+                identity_id=kwargs.get("identity_id", "identity_001"),
+                account_id=None,
+                channel=kwargs.get("channel"),
+                target=target,
+                body=body,
+                origin_agent_id=kwargs.get("origin_agent_id"),
+                task_id=kwargs.get("task_id"),
+                idempotency_key=kwargs.get("idempotency_key", ""),
+                status="pending",
+                attempt_count=0,
+                max_attempts=3,
+                delivery_agent_id=None,
+                delivery_lease_id=None,
+                leased_until=None,
+                provider_message_id=None,
+                last_error=None,
+                metadata=kwargs.get("metadata", {}),
+                created_at=utcnow(),
+                updated_at=utcnow(),
+                delivered_at=None,
+            )
+            return delivery
+
+        notifiers, logged, sent_ids = _make_openclaw_notifier(cp)
+        notifiers._enqueue_human_message = _spy_enqueue
+        _, instance, _ = _register_infra(cp, "edgepfx", "slack", "C9RAW")
+        machine = cp.register_machine("host-edgepfx")
+        agent = cp.register_agent(machine.id, "edgepfx-agent", hermes_instance_id=instance.id)
+        notifiers.configure_channel(
+            "edge-slack-raw", "slack", target={"agent_id": agent.id, "external_id": "C9RAW"}
+        )
+        _make_notification(cp, channels=["slack"])
+
+        result = notifiers.deliver_pending()
+
+        assert result["delivered"] == 1
+        assert captured["target"] == "channel:C9RAW"
+
+    def test_slack_channel_prefix_preserved(self, cp):
+        """An external_id already carrying 'channel:' is passed through unchanged."""
+        captured = {}
+
+        def _spy_enqueue(target, body, **kwargs):
+            captured["target"] = target
+            from mac.models import HumanMessageDelivery
+            return HumanMessageDelivery(
+                id=new_id("delivery"),
+                identity_id=kwargs.get("identity_id", "identity_001"),
+                account_id=None,
+                channel=kwargs.get("channel"),
+                target=target,
+                body=body,
+                origin_agent_id=kwargs.get("origin_agent_id"),
+                task_id=kwargs.get("task_id"),
+                idempotency_key=kwargs.get("idempotency_key", ""),
+                status="pending",
+                attempt_count=0,
+                max_attempts=3,
+                delivery_agent_id=None,
+                delivery_lease_id=None,
+                leased_until=None,
+                provider_message_id=None,
+                last_error=None,
+                metadata=kwargs.get("metadata", {}),
+                created_at=utcnow(),
+                updated_at=utcnow(),
+                delivered_at=None,
+            )
+
+        notifiers, logged, sent_ids = _make_openclaw_notifier(cp)
+        notifiers._enqueue_human_message = _spy_enqueue
+        _, instance, _ = _register_infra(cp, "edgepre", "slack", "channel:CKEEP")
+        machine = cp.register_machine("host-edgepre")
+        agent = cp.register_agent(machine.id, "edgepre-agent", hermes_instance_id=instance.id)
+        notifiers.configure_channel(
+            "edge-slack-pre", "slack",
+            target={"agent_id": agent.id, "external_id": "channel:CKEEP"},
+        )
+        _make_notification(cp, channels=["slack"])
+
+        result = notifiers.deliver_pending()
+
+        assert result["delivered"] == 1
+        assert captured["target"] == "channel:CKEEP"
+
+    def test_enqueue_openclaw_returns_none_for_unsupported_channel(self, cp):
+        """_enqueue_openclaw_delivery returns None for a non-slack/telegram channel."""
+        notifiers, logged, sent_ids = _make_openclaw_notifier(cp)
+        notification = _make_notification(cp, channels=["hermes"])
+        result = notifiers._enqueue_openclaw_delivery(
+            notification, {"channel_type": "discord", "external_id": "d1"}, "agent-x"
+        )
+        assert result is None
+        assert sent_ids == []
+
+    def test_configured_targets_skips_channel_not_in_notification(self, cp):
+        """A configured channel whose type is not requested (and no hermes) is skipped."""
+        notifiers, sent = _make_notifiers_plain(cp)
+        _, _, agent, _ = _setup_platform_infra(cp, "edgemis")
+        notifiers.configure_channel(
+            "edge-mismatch", "slack", target={"agent_id": agent.id, "external_id": "ext-y"}
+        )
+        # Notification asks only for telegram; the slack channel must be filtered out.
+        notification = _make_notification(cp, channels=["telegram"])
+        targets = notifiers._configured_targets(notification)
+        assert targets == []
+
+    def test_targets_for_channel_binding_id_sets_defaults(self, cp):
+        """platform_binding_id resolution fans out to agents and sets platform/external_id."""
+        notifiers, sent = _make_notifiers_plain(cp)
+        _, instance, agent, binding = _setup_platform_infra(cp, "edgebind")
+        channel = notifiers.configure_channel(
+            "edge-bind", "slack", target={"platform_binding_id": binding.id}
+        )
+        notification = _make_notification(cp, channels=["slack"])
+        targets = notifiers._targets_for_channel(channel, notification)
+        assert len(targets) == 1
+        assert targets[0]["agent_id"] == agent.id
+        assert targets[0]["platform"] == binding.platform
+        assert targets[0]["external_id"] == binding.external_id
+
+    def test_targets_for_channel_hermes_instance_id_fans_out(self, cp):
+        """hermes_instance_id resolution fans out to every associated agent."""
+        notifiers, sent = _make_notifiers_plain(cp)
+        _, instance, agent, _ = _setup_platform_infra(cp, "edgeherm")
+        machine2 = cp.register_machine("host-edgeherm-2")
+        agent2 = cp.register_agent(
+            machine2.id, "edgeherm-agent-2", hermes_instance_id=instance.id
+        )
+        channel = notifiers.configure_channel(
+            "edge-herm", "slack", target={"hermes_instance_id": instance.id}
+        )
+        notification = _make_notification(cp, channels=["slack"])
+        targets = notifiers._targets_for_channel(channel, notification)
+        agent_ids = {t["agent_id"] for t in targets}
+        assert agent_ids == {agent.id, agent2.id}
+
+    def test_targets_for_channel_implicit_platform_from_channel_type(self, cp):
+        """With no explicit routing, channel_type slack falls back to platform targets."""
+        notifiers, sent = _make_notifiers_plain(cp)
+        _, instance, agent, binding = _setup_platform_infra(cp, "edgeimpl")
+        channel = notifiers.configure_channel("edge-impl", "slack", target={})
+        notification = _make_notification(cp, channels=["slack"])
+        targets = notifiers._targets_for_channel(channel, notification)
+        assert len(targets) == 1
+        assert targets[0]["agent_id"] == agent.id
+        assert targets[0]["platform"] == "slack"
+
+    def test_targets_for_channel_returns_empty_for_hermes_only_channel(self, cp):
+        """A hermes-type channel with an empty target resolves to no platform targets."""
+        notifiers, sent = _make_notifiers_plain(cp)
+        _setup_platform_infra(cp, "edgeempty")
+        channel = notifiers.configure_channel("edge-empty", "hermes", target={})
+        notification = _make_notification(cp, channels=["hermes"])
+        targets = notifiers._targets_for_channel(channel, notification)
+        assert targets == []
+
+    def test_platform_targets_fans_out_and_skips_mismatched_platform(self, cp):
+        """_platform_targets returns one target per matching binding+agent and skips others."""
+        notifiers, sent = _make_notifiers_plain(cp)
+        tenant = cp.register_tenant("t-edgept")
+        persona = cp.register_persona(
+            tenant.id, "BotEdgePT", "hermes://edgept/soul", "hermes://edgept/mem"
+        )
+        instance = cp.register_hermes_instance(tenant.id, "hinst-edgept", persona_id=persona.id)
+        machine = cp.register_machine("host-edgept")
+        agent_a = cp.register_agent(machine.id, "edgept-agent-a", hermes_instance_id=instance.id)
+        agent_b = cp.register_agent(machine.id, "edgept-agent-b", hermes_instance_id=instance.id)
+        cp.register_platform_binding(
+            tenant.id, instance.id, "slack", "channel:PTSLACK", display_name="slack-edgept"
+        )
+        # A telegram binding on the same instance must be skipped for a slack query.
+        cp.register_platform_binding(
+            tenant.id, instance.id, "telegram", "tg:PTTELE", display_name="tg-edgept"
+        )
+
+        targets = notifiers._platform_targets("slack", {})
+
+        assert {t["agent_id"] for t in targets} == {agent_a.id, agent_b.id}
+        assert all(t["platform"] == "slack" for t in targets)
+        assert all(t["external_id"] == "channel:PTSLACK" for t in targets)
+        assert all(t["channel_type"] == "slack" for t in targets)
