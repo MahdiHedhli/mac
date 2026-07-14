@@ -95,6 +95,24 @@ def test_mesh_target_rejects_local_mdns_without_a_resolvable_mesh_peer() -> None
         )
 
 
+def test_mesh_target_rejects_supplied_status_when_backend_not_running() -> None:
+    """A caller-supplied status must also fail closed unless the mesh is running.
+
+    Otherwise a stopped or stale ``tailscale status`` snapshot could resolve a
+    ``*.local`` name against peer addresses that are no longer reachable.
+    """
+    stale_status = {
+        "BackendState": "Stopped",
+        "Peer": MESH_STATUS["Peer"],
+    }
+    with pytest.raises(ValueError, match="not running"):
+        canonicalize_mesh_ssh_target(
+            "puck.local",
+            provider="tailscale",
+            status=stale_status,
+        )
+
+
 # ---------------------------------------------------------------------------
 # write_owner_only_file()
 # ---------------------------------------------------------------------------

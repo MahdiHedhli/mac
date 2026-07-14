@@ -99,7 +99,11 @@ def canonicalize_mesh_ssh_target(
             "or provide a durable IP/DNS name" % host
         )
 
-    mesh_status = dict(status) if status is not None else _tailscale_status()
+    mesh_status = (
+        _require_running_mesh_status(dict(status))
+        if status is not None
+        else _tailscale_status()
+    )
     mesh_ip = _mesh_ipv4_for_mdns_host(mdns_host, mesh_status)
     user_host = "%s@%s" % (user, mesh_ip) if separator else mesh_ip
     return "%s:%d" % (user_host, parsed.port) if parsed.port is not None else user_host
@@ -128,7 +132,19 @@ def _tailscale_status() -> Mapping[str, Any]:
         payload = json.loads(result.stdout)
     except (TypeError, json.JSONDecodeError) as exc:
         raise ValueError("tailscale status returned invalid JSON") from exc
-    if not isinstance(payload, dict) or payload.get("BackendState") != "Running":
+    return _require_running_mesh_status(payload)
+
+
+def _require_running_mesh_status(payload: Any) -> Mapping[str, Any]:
+    """Return *payload* only when it describes a running mesh backend.
+
+    Both the live ``tailscale status --json`` path and a caller-supplied
+    status map must satisfy this check.  Resolving a ``*.local`` name against
+    a stopped or stale backend would persist peer addresses that are no
+    longer reachable, so the resolution fails closed here regardless of how
+    the inventory was obtained.
+    """
+    if not isinstance(payload, Mapping) or payload.get("BackendState") != "Running":
         raise ValueError("tailscale/headscale client is not running")
     return payload
 
