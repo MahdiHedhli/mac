@@ -4249,3 +4249,227 @@ def test_git_finalizer_emits_all_phase_lifecycle_events(tmp_path, monkeypatch):
     assert any(event == "finalizer_completed" for event, _ in events)
     manifest = json.loads((ws / "mac-evidence.json").read_text(encoding="utf-8"))
     assert manifest["repo"]["pushed"] is True
+
+
+# ---------------------------------------------------------------------------
+# recover_from_new_file_refusal (new-file recovery service)
+# ---------------------------------------------------------------------------
+
+import mac.executor_sandbox as te  # noqa: E402 - explicit alias per task contract
+
+
+class _FakePublication:
+    """Stand-in for CanonicalFreshnessResult used by injected push runners."""
+
+    def __init__(
+        self,
+        *,
+        ok=True,
+        remote_verified=True,
+        head_sha="a" * 40,
+        canonical_tip_sha="b" * 40,
+        error=None,
+    ):
+        self.ok = ok
+        self.remote_verified = remote_verified
+        self.head_sha = head_sha
+        self.canonical_tip_sha = canonical_tip_sha
+        self.error = error
+
+
+def _setup_new_file_recovery_worktree(tmp_path, *, staged, files=("recovered_module.py",)):
+    """Build a real task worktree left with new files and preserve refusal state.
+
+    Returns ``(canonical_bare, work_clone, main_sha, workspace)`` where the
+    workspace already contains the preserved snapshot + evidence artifacts and a
+    ``mac-evidence.json`` refusal manifest of the appropriate kind.
+    """
+    origin = tmp_path / "origin.git"
+    canonical = tmp_path / "canonical.git"
+    _git(tmp_path, "init", "--bare", str(origin))
+    _git(tmp_path, "init", "--bare", str(canonical))
+    work = tmp_path / "work"
+    _git(tmp_path, "clone", str(origin), str(work))
+    _git(work, "config", "user.email", "t@t")
+    _git(work, "config", "user.name", "t")
+    (work / "README.md").write_text("hello\n", encoding="utf-8")
+    _git(work, "add", "-A")
+    _git(work, "commit", "-m", "init")
+    _git(work, "branch", "-M", "main")
+    _git(work, "push", "origin", "main")
+    _git(work, "push", canonical.as_uri(), "main")
+    _git(origin, "symbolic-ref", "HEAD", "refs/heads/main")
+    _git(canonical, "symbolic-ref", "HEAD", "refs/heads/main")
+    main_sha = _git(work, "rev-parse", "main").stdout.strip()
+    _git(work, "checkout", "-b", "task/recovery")
+    for name in files:
+        (work / name).write_text("print('recovered %s')\n" % name, encoding="utf-8")
+    if staged:
+        for name in files:
+            _git(work, "add", name)
+        problem = te._new_file_finalize_message(list(files))
+    else:
+        problem = te._untracked_finalize_message(list(files))
+
+    workspace = tmp_path / "ws"
+    workspace.mkdir()
+    snapshot = {
+        "schema": "mac.preserved_executor_worktree.v1",
+        "timestamp": "2026-07-14T00:00:00Z",
+        "worktree_path": str(work),
+        "base_sha": main_sha,
+        "task_branch": "task/recovery",
+        "untracked_files": [] if staged else list(files),
+        "staged_new_files": list(files) if staged else [],
+        "status_porcelain": [],
+        "evidence_type": "repo_change",
+        "summary": "verified work refused only for uncommitted new files",
+    }
+    (workspace / te.PRESERVED_EXECUTOR_WORKTREE_FILENAME).write_text(
+        json.dumps(snapshot, indent=2, sort_keys=True) + "\n", encoding="utf-8"
+    )
+    executor_evidence = {
+        "schema": "mac.worker_evidence.v1",
+        "status": "complete",
+        "task": {"id": "task_recover"},
+    }
+    (workspace / te.PRESERVED_EXECUTOR_EVIDENCE_FILENAME).write_text(
+        json.dumps(executor_evidence, indent=2, sort_keys=True) + "\n",
+        encoding="utf-8",
+    )
+    refusal_manifest = {
+        "schema": "mac.worker_evidence.v1",
+        "status": "blocked",
+        "problems": [problem],
+        "repo": {"dirty": True},
+        "checks": [{"name": "git_finalizer", "returncode": 1, "status": "fail"}],
+    }
+    (workspace / "mac-evidence.json").write_text(
+        json.dumps(refusal_manifest, indent=2, sort_keys=True) + "\n",
+        encoding="utf-8",
+    )
+    return canonical, work, main_sha, workspace
+
+
+def _recovery_task(canonical):
+    return {
+        "id": "task_recover",
+        "title": "Recover the leaked new files into a commit",
+        "metadata": {
+            "origin": {
+                "repository_contract": {
+                    "canonical_remote_url": canonical.as_uri(),
+                }
+            },
+            "runtime": {
+                "repository_canonical_branch": "main",
+                "repository_lease_id": "lease-recovery",
+            },
+        },
+    }
+
+
+def test_recover_from_new_file_refusal_untracked_happy_path(tmp_path):
+    canonical, work, _main_sha, workspace = _setup_new_file_recovery_worktree(
+        tmp_path, staged=False, files=("recovered_module.py", "helper.py")
+    )
+    pushed = []
+
+    def fake_push(target):
+        pushed.append(target)
+        return _FakePublication(head_sha="c" * 40, canonical_tip_sha="d" * 40)
+
+    result = te.recover_from_new_file_refusal(
+        workspace, _recovery_task(canonical), push_runner=fake_push
+    )
+
+    assert result["schema"] == finalizer.NEW_FILE_RECOVERY_SCHEMA
+    assert result["status"] == "complete"
+    assert result["task_id"] == "task_recover"
+    assert result["refusal_kind"] == "untracked_new_files"
+    assert result["recovered_files"] == ["helper.py", "recovered_module.py"]
+    assert result["recovery_head_sha"] == "c" * 40
+    assert result["canonical_tip_sha"] == "d" * 40
+    assert result["remote_ref"] == "refs/heads/task/recovery"
+    assert result["remote_verified"] is True
+    assert result["error"] is None
+    # The preserved new files were committed for real in the worktree.
+    assert _git(work, "status", "--porcelain").stdout == ""
+    assert _git(work, "show", "HEAD:recovered_module.py").returncode == 0
+    assert len(pushed) == 1
+
+
+def test_recover_from_new_file_refusal_staged_happy_path(tmp_path):
+    canonical, work, _main_sha, workspace = _setup_new_file_recovery_worktree(
+        tmp_path, staged=True, files=("staged_only.py",)
+    )
+
+    result = te.recover_from_new_file_refusal(
+        workspace,
+        _recovery_task(canonical),
+        push_runner=lambda target: _FakePublication(),
+    )
+
+    assert result["status"] == "complete"
+    assert result["refusal_kind"] == "staged_new_files"
+    assert result["recovered_files"] == ["staged_only.py"]
+    assert result["remote_verified"] is True
+    assert _git(work, "status", "--porcelain").stdout == ""
+    assert _git(work, "show", "HEAD:staged_only.py").returncode == 0
+
+
+def test_recover_from_new_file_refusal_missing_preservation_raises(tmp_path):
+    from mac.repository_recovery import RepositoryRecoveryError
+
+    workspace = tmp_path / "ws"
+    workspace.mkdir()  # no preserved-executor-worktree.json present
+
+    with pytest.raises(RepositoryRecoveryError) as excinfo:
+        te.recover_from_new_file_refusal(
+            workspace, {"id": "task_recover"}, push_runner=lambda target: _FakePublication()
+        )
+    assert "preserved executor state is unusable" in str(excinfo.value)
+
+
+def test_recover_from_new_file_refusal_git_failure_raises(tmp_path):
+    from mac.repository_recovery import RepositoryRecoveryError
+
+    canonical, _work, _main_sha, workspace = _setup_new_file_recovery_worktree(
+        tmp_path, staged=False
+    )
+
+    def failing_git(args, cwd):
+        return _FakeResult(returncode=1, stderr="fatal: injected git failure")
+
+    with pytest.raises(RepositoryRecoveryError) as excinfo:
+        te.recover_from_new_file_refusal(
+            workspace,
+            _recovery_task(canonical),
+            git_runner=failing_git,
+            push_runner=lambda target: _FakePublication(),
+        )
+    assert "could not stage preserved new file" in str(excinfo.value)
+
+
+def test_recover_from_new_file_refusal_push_failure_raises(tmp_path):
+    from mac.repository_recovery import RepositoryRecoveryError
+
+    canonical, _work, _main_sha, workspace = _setup_new_file_recovery_worktree(
+        tmp_path, staged=False
+    )
+
+    def failing_push(target):
+        return _FakePublication(ok=False, remote_verified=False, error="remote rejected")
+
+    with pytest.raises(RepositoryRecoveryError) as excinfo:
+        te.recover_from_new_file_refusal(
+            workspace, _recovery_task(canonical), push_runner=failing_push
+        )
+    assert "guarded recovery push failed" in str(excinfo.value)
+
+
+def test_recover_from_new_file_refusal_accessible_via_executor_sandbox():
+    import mac.executor_sandbox as sandbox
+
+    assert callable(sandbox.recover_from_new_file_refusal)
+    assert sandbox.recover_from_new_file_refusal is te.recover_from_new_file_refusal
