@@ -13,9 +13,22 @@ import argparse
 import ast
 import json
 import re
+import sys
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
+
+# Import the fleet-scoped credential contract directly from the runtime module
+# so the generated precedence documentation can never drift from the code.
+# Only names/constants are read at import time; no environment values are read.
+_SRC = ROOT / "src"
+if str(_SRC) not in sys.path:
+    sys.path.insert(0, str(_SRC))
+from mac.fleet_env import (  # noqa: E402
+    FLEET_SCOPED_VARS,
+    _normalize_fleet,
+    scoped_var,
+)
 OUTPUT = ROOT / "src/mac/data/env_config_registry.json"
 REFERENCE = ROOT / "docs/env-config-reference.md"
 NAME_RE = re.compile(r"\bMAC_[A-Z][A-Z0-9_]*\b")
@@ -150,6 +163,66 @@ def build_records() -> list[dict[str, object]]:
     return records
 
 
+def render_fleet_scoped_section() -> list[str]:
+    """Render the fleet-scoped credential precedence section.
+
+    Everything data-driven here is sourced from ``mac.fleet_env`` (its
+    :data:`FLEET_SCOPED_VARS`, :func:`scoped_var`, and fleet-name
+    normalization) so the operator reference cannot diverge from the
+    resolver implementation.
+    """
+    example_fleet = "east-fleet"
+    example_suffix = _normalize_fleet(example_fleet)
+    lines = [
+        "## Fleet-scoped credential precedence",
+        "",
+        "Credential-bearing variables are resolved by `mac.fleet_env` so a workstation "
+        "that joins more than one fleet does not clobber a shared flat credential.",
+        "",
+        "### Scoped naming rule",
+        "",
+        "Each scoped variable uses the form `BASE_NAME__<FLEET>`, where `<FLEET>` is the "
+        "fleet name normalized to an env-var suffix: uppercased, with every run of "
+        "non-alphanumeric characters replaced by a single `_` and leading/trailing `_` "
+        "stripped. For example, fleet `%s` yields suffix `%s`, so `MAC_API_TOKEN` "
+        "becomes `%s`." % (
+            example_fleet,
+            example_suffix,
+            scoped_var("MAC_API_TOKEN", example_fleet),
+        ),
+        "",
+        "### Resolution order",
+        "",
+        "1. **Scoped form wins.** When a fleet is known — from an explicit argument or the "
+        "`MAC_FLEET` environment variable — the resolver reads `BASE_NAME__<FLEET>` first "
+        "and returns it when present.",
+        "2. **Legacy flat form is the fallback.** If the scoped form is unset (or no fleet "
+        "is known), the resolver falls back to the flat `BASE_NAME`.",
+        "",
+        "### Deprecation warning and migration",
+        "",
+        "When a member of the fleet-scoped set is read through its legacy flat name, "
+        "`mac.fleet_env.resolve` emits a one-time deprecation warning per `(variable, fleet)` "
+        "pair advising the operator to switch to the scoped form. Run "
+        "`mac config migrate-env-namespace` to add the scoped variants to the operator env "
+        "file and retire the flat collisions.",
+        "",
+        "### Fleet-scoped base variables",
+        "",
+        "The following base variables are fleet-scoped (sourced from "
+        "`mac.fleet_env.FLEET_SCOPED_VARS`). Example scoped forms use fleet `%s`:" % example_fleet,
+        "",
+        "| Base variable | Example scoped form |",
+        "| --- | --- |",
+    ]
+    for base_name in sorted(FLEET_SCOPED_VARS):
+        lines.append(
+            "| `%s` | `%s` |" % (base_name, scoped_var(base_name, example_fleet))
+        )
+    lines.append("")
+    return lines
+
+
 def render_reference(records: list[dict[str, object]]) -> str:
     lines = [
         "# MAC environment configuration reference",
@@ -182,6 +255,11 @@ def render_reference(records: list[dict[str, object]]) -> str:
             "2. **Env file supplies defaults.** A variable absent from the process environment receives its value from the operator env file (typically `~/.mac/.env` or the path given by `MAC_ENV_FILE`).",
             "3. **Env file is the operator default store.** Operators should record stable deployment values — tokens, URLs, feature flags — in the env file. Runtime overrides belong in the process environment and are not written back to the file.",
             "",
+        ]
+    )
+    lines.extend(render_fleet_scoped_section())
+    lines.extend(
+        [
             "## Precedence and retirement",
             "",
             "Fallback precedence is left-to-right in `resolve_env_chain`. Fleet-scoped credential keys are resolved before legacy flat keys by their owning subsystem. `MAC_BEADS_BRIDGE_HUB_AGENT` is retained only as a documented retired name and is never consulted by `resolve_hub_agent`.",

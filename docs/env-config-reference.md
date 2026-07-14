@@ -715,6 +715,37 @@ MAC resolves each `MAC_*` variable according to a three-level contract:
 2. **Env file supplies defaults.** A variable absent from the process environment receives its value from the operator env file (typically `~/.mac/.env` or the path given by `MAC_ENV_FILE`).
 3. **Env file is the operator default store.** Operators should record stable deployment values — tokens, URLs, feature flags — in the env file. Runtime overrides belong in the process environment and are not written back to the file.
 
+## Fleet-scoped credential precedence
+
+Credential-bearing variables are resolved by `mac.fleet_env` so a workstation that joins more than one fleet does not clobber a shared flat credential.
+
+### Scoped naming rule
+
+Each scoped variable uses the form `BASE_NAME__<FLEET>`, where `<FLEET>` is the fleet name normalized to an env-var suffix: uppercased, with every run of non-alphanumeric characters replaced by a single `_` and leading/trailing `_` stripped. For example, fleet `east-fleet` yields suffix `EAST_FLEET`, so `MAC_API_TOKEN` becomes `MAC_API_TOKEN__EAST_FLEET`.
+
+### Resolution order
+
+1. **Scoped form wins.** When a fleet is known — from an explicit argument or the `MAC_FLEET` environment variable — the resolver reads `BASE_NAME__<FLEET>` first and returns it when present.
+2. **Legacy flat form is the fallback.** If the scoped form is unset (or no fleet is known), the resolver falls back to the flat `BASE_NAME`.
+
+### Deprecation warning and migration
+
+When a member of the fleet-scoped set is read through its legacy flat name, `mac.fleet_env.resolve` emits a one-time deprecation warning per `(variable, fleet)` pair advising the operator to switch to the scoped form. Run `mac config migrate-env-namespace` to add the scoped variants to the operator env file and retire the flat collisions.
+
+### Fleet-scoped base variables
+
+The following base variables are fleet-scoped (sourced from `mac.fleet_env.FLEET_SCOPED_VARS`). Example scoped forms use fleet `east-fleet`:
+
+| Base variable | Example scoped form |
+| --- | --- |
+| `MAC_API_TOKEN` | `MAC_API_TOKEN__EAST_FLEET` |
+| `MAC_API_TOKENS` | `MAC_API_TOKENS__EAST_FLEET` |
+| `MAC_DEPLOY_GITHUB_REVIEW_KEY_B64` | `MAC_DEPLOY_GITHUB_REVIEW_KEY_B64__EAST_FLEET` |
+| `MAC_DEPLOY_HUB_TOKEN` | `MAC_DEPLOY_HUB_TOKEN__EAST_FLEET` |
+| `MAC_DEPLOY_TAILSCALE_AUTH_KEY` | `MAC_DEPLOY_TAILSCALE_AUTH_KEY__EAST_FLEET` |
+| `MAC_DEPLOY_TOKENHUB_API_KEY` | `MAC_DEPLOY_TOKENHUB_API_KEY__EAST_FLEET` |
+| `MAC_WORKER_TOKEN` | `MAC_WORKER_TOKEN__EAST_FLEET` |
+
 ## Precedence and retirement
 
 Fallback precedence is left-to-right in `resolve_env_chain`. Fleet-scoped credential keys are resolved before legacy flat keys by their owning subsystem. `MAC_BEADS_BRIDGE_HUB_AGENT` is retained only as a documented retired name and is never consulted by `resolve_hub_agent`.
