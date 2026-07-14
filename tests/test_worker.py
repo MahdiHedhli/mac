@@ -1383,6 +1383,51 @@ def test_worker_timeout_harvests_finalizer_progress_artifact(tmp_path: Path):
     assert timeout_transition.detail["process_tree_terminated"] is True
 
 
+def test_worker_exception_records_output_tail_and_evidence(tmp_path: Path):
+    """A non-timeout crash during execution must leave a diagnosable trail.
+
+    Regression for the environment-prerequisite failure where a
+    ``worker_exception`` blocked the task with only ``str(exc)`` and an empty
+    ``output_tail``, so the automatic retry and the environment-repair task had
+    nothing to act on. The exception path now records a durable execution
+    artifact and carries the traceback tail + evidence id in the transition.
+    """
+    cp = ControlPlane.in_memory()
+    agent = register_worker_fixture(cp)
+    task = cp.create_task("worker crashes mid-execution", required_capabilities=["python"])
+    client = TestClient(create_app(control_plane=cp))
+
+    def _boom(_task: Dict[str, Any], _task_dir: Path) -> WorkerExecution:
+        raise RuntimeError("synthetic executor explosion")
+
+    worker = MacWorker(
+        MacApiClient("http://mac.test", transport=api_transport(client)),
+        agent.id,
+        tmp_path / "workspaces",
+        _boom,
+        attestation_key=cp._agent_attestation_key(agent.id),
+    )
+
+    with pytest.raises(RuntimeError, match="synthetic executor explosion"):
+        worker.run_once()
+
+    history = cp.task_history(task.id)
+    blocked = [
+        item
+        for item in history
+        if item.event_type == "task.transitioned" and item.to_state == TaskState.BLOCKED.value
+    ]
+    assert blocked, "expected a blocked transition"
+    detail = blocked[-1].detail
+    assert detail["reason"] == "worker_exception"
+    assert detail["exception_type"] == "RuntimeError"
+    assert detail["output_tail"], "output_tail must not be empty"
+    assert "synthetic executor explosion" in detail["output_tail"]
+    assert detail.get("evidence_id"), "a durable evidence id must be recorded"
+    evidence = cp.list_evidence(task.id)
+    assert evidence, "the crash must produce durable evidence"
+
+
 def test_validate_git_remote_url_rejects_argv_smuggling():
     """mac-raud: remote_url from worker-supplied evidence must not be
     interpretable as a git option."""

@@ -22,6 +22,7 @@ import termios
 import tempfile
 import threading
 import time
+import traceback
 from dataclasses import asdict, dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
@@ -939,6 +940,39 @@ class MacWorker(DebugTerminalMixin, ReflectMixin, DirectableMixin, RepoPrepMixin
                 subject_id=task_id,
                 detail={"error": str(exc)},
             )
+            # Record a durable execution/evidence artifact for the crash the
+            # same way the timeout path does. Without this, the blocked
+            # transition carried only ``str(exc)`` and no stdout/stderr/tail,
+            # so the attempt failure was classified ``environment`` yet left
+            # zero diagnostic output for the automatic retry or the
+            # environment-prerequisite repair to act on (observed live:
+            # ``worker_exception`` -> blocked with an empty ``output_tail`` on
+            # every attempt).
+            traceback_text = traceback.format_exc()
+            evidence = None
+            if task_dir is not None:
+                try:
+                    execution = WorkerExecution(
+                        1,
+                        "worker raised %s: %s"
+                        % (type(exc).__name__, str(exc) or "<no message>"),
+                        stdout="",
+                        stderr=traceback_text,
+                        metadata={
+                            "worker_exception": {
+                                "type": type(exc).__name__,
+                                "error": str(exc),
+                            }
+                        },
+                    )
+                    evidence = self._record_execution(
+                        task_id, task_dir, execution, attempt_state=attempt_state
+                    )
+                except Exception:
+                    evidence = None
+            output_tail = "\n".join(
+                _prose_tail(traceback_text, 4)
+            ).strip() or (str(exc) or type(exc).__name__)
             try:
                 self.client.post(
                     "/tasks/%s/transition" % quote(task_id, safe=""),
@@ -949,6 +983,11 @@ class MacWorker(DebugTerminalMixin, ReflectMixin, DirectableMixin, RepoPrepMixin
                             "reason": "worker_exception",
                             "manual_repair_required": True,
                             "error": str(exc),
+                            "exception_type": type(exc).__name__,
+                            "output_tail": output_tail,
+                            "evidence_id": (
+                                evidence.get("id") if evidence else None
+                            ),
                         },
                     },
                 )
