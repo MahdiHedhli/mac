@@ -196,3 +196,16 @@ def test_execute_revalidates_commits_with_provenance_and_pushes(tmp_path: Path):
     assert base != result["recovery_head_sha"]
     assert (workspace / "recovery-evidence.json").exists()
 
+
+def test_recovery_rejects_worktree_without_refused_new_files(tmp_path: Path):
+    workspace, worktree, _remote, _base = _recovery_fixture(tmp_path)
+
+    # The preserved worktree lost its refused new file (e.g. a stray clean-up)
+    # before recovery ran. inspect_finalizer_recovery must refuse rather than
+    # publish a recovery that no longer carries the intended new deliverable.
+    (worktree / "new_module.py").unlink()
+
+    with pytest.raises(
+        RepositoryRecoveryError, match="no longer contains refused new files"
+    ):
+        inspect_finalizer_recovery(workspace)
