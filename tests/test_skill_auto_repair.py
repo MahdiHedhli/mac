@@ -208,6 +208,27 @@ def test_refuses_patch_with_url_credentials() -> None:
     assert "secret_detected" in (result["reason"] or "")
 
 
+def test_refuses_patch_with_aws_access_key_id() -> None:
+    for key in ("AKIAIOSFODNN7EXAMPLE", "ASIAIOSFODNN7EXAMPLE"):
+        patch = "## Setup\n\nexport AWS_ACCESS_KEY_ID=%s\n" % key
+        result = stage_skill_patch("skills/test-skill/SKILL.md", patch, _evidence())
+        assert result["status"] == "refused", key
+        assert "secret_detected" in (result["reason"] or ""), key
+        assert "secret_scan" not in result["audit"], key
+
+
+def test_refuses_patch_with_private_key_block() -> None:
+    for header in (
+        "-----BEGIN RSA PRIVATE KEY-----",
+        "-----BEGIN OPENSSH PRIVATE KEY-----",
+        "-----BEGIN PRIVATE KEY-----",
+    ):
+        patch = "## Key\n\n%s\nMIIB...\n" % header
+        result = stage_skill_patch("skills/test-skill/SKILL.md", patch, _evidence())
+        assert result["status"] == "refused", header
+        assert "secret_detected" in (result["reason"] or ""), header
+
+
 # ---------------------------------------------------------------------------
 # Identity / fleet-generic documentation constraint
 # ---------------------------------------------------------------------------
@@ -227,6 +248,24 @@ def test_refuses_patch_with_do_host_identity() -> None:
     result = stage_skill_patch("skills/test-skill/SKILL.md", patch, _evidence())
     assert result["status"] == "refused"
     assert "identity_detected" in (result["reason"] or "")
+
+
+def test_refuses_patch_with_generic_agent_identifier() -> None:
+    # Concrete agent identifiers must be scrubbed even when the name is not in
+    # the fixed operator-token list (mirrors dream_repair_tasks._AGENT_ID_RE).
+    for token in ("agent_zeus", "agent-athena", "agent_worker_7"):
+        patch = "## Usage\n\nDispatch the task to %s.\n" % token
+        result = stage_skill_patch("skills/test-skill/SKILL.md", patch, _evidence())
+        assert result["status"] == "refused", token
+        assert "identity_detected" in (result["reason"] or ""), token
+        assert "identity_scan" not in result["audit"], token
+
+
+def test_accepts_bare_agent_word_in_patch() -> None:
+    # The bare English word "agent" (no _/- identifier suffix) is not identity.
+    patch = "# Skill\n\nThe agent coordinates work across hub and worker-1.\n"
+    result = stage_skill_patch("skills/test-skill/SKILL.md", patch, _evidence())
+    assert result["status"] == "staged"
 
 
 def test_accepts_generic_role_names_in_patch() -> None:

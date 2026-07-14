@@ -10,9 +10,11 @@ safely before any commit or push:
 * **Evidence gate** — at least one evidence record with a non-empty excerpt
   must be attached to the candidate before staging is permitted.
 * **Secret / identity scrubber** — the proposed patch text is scanned for
-  bearer tokens, known credential prefixes, long opaque atoms, home-directory
-  paths, agent identifiers, and email addresses.  Any finding causes a hard
-  refusal; the caller receives a ``refused`` status with the reason recorded.
+  bearer tokens, known credential prefixes, cloud access-key IDs, PEM/OpenSSH
+  private-key blocks, long opaque atoms, home-directory paths, concrete fleet
+  agent identifiers (``agent_<name>``), operator-identity tokens, and email
+  addresses.  Any finding causes a hard refusal; the caller receives a
+  ``refused`` status with the reason recorded.
 * **Fleet-generic documentation constraint** — staged content must not embed
   operator-identity tokens (the same token list enforced by
   ``test_docs_no_operator_identity``).  A violation is a refusal, not a
@@ -96,9 +98,16 @@ _IDENTITY_TOKENS: tuple[str, ...] = (
     "agentuser",
 )
 
+# Concrete fleet-agent identifiers (``agent_<name>`` / ``agent-<name>``) are
+# operator identity even when ``<name>`` is not in the fixed token list above.
+# This mirrors ``mac.dream_repair_tasks._AGENT_ID_RE`` so both dream-cycle
+# repair paths scrub agent identity consistently.
+_AGENT_ID_ALTERNATION = r"(?<![A-Za-z0-9])agent[_-][A-Za-z0-9][A-Za-z0-9_.-]*"
+
 _IDENTITY_RE = re.compile(
     r"(?<![A-Za-z0-9])(?:" + "|".join(re.escape(t) for t in _IDENTITY_TOKENS) + r")(?![A-Za-z0-9])"
-    r"|(?<![A-Za-z0-9])do-host",
+    r"|(?<![A-Za-z0-9])do-host"
+    r"|" + _AGENT_ID_ALTERNATION,
     re.IGNORECASE,
 )
 
@@ -116,6 +125,15 @@ _KNOWN_TOKEN_RE = re.compile(
     r"\b(?:sk-[A-Za-z0-9_-]{8,}|gh[pousr]_[A-Za-z0-9_]{12,}|"
     r"xox[baprs]-[A-Za-z0-9-]{12,})\b"
 )
+# Cloud-provider access-key IDs (AWS long-term and temporary/STS keys).  These
+# are opaque 20-char atoms that the generic secret-assignment probe misses when
+# they appear bare (not on the right-hand side of a key/token assignment).
+_CLOUD_KEY_RE = re.compile(r"\b(?:AKIA|ASIA|AGPA|AIDA|AROA|ANPA|ANVA)[0-9A-Z]{16}\b")
+# PEM / OpenSSH private-key material.  A checked-in skill doc must never carry a
+# private key block; the header alone is a hard refusal.
+_PRIVATE_KEY_RE = re.compile(
+    r"-----BEGIN (?:RSA |DSA |EC |OPENSSH |PGP )?PRIVATE KEY-----"
+)
 _LONG_ATOM_RE = re.compile(r"\b[A-Za-z0-9_./+=-]{96,}\b")
 _HOME_PATH_RE = re.compile(r"(?i)(/Users|/home)/[A-Za-z0-9._-]+")
 _EMAIL_RE = re.compile(r"\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b")
@@ -125,6 +143,8 @@ _SECRET_CHECKS: tuple[tuple[str, re.Pattern[str]], ...] = (
     ("bearer_token", _BEARER_RE),
     ("secret_assignment", _SECRET_ASSIGN_RE),
     ("known_token_pattern", _KNOWN_TOKEN_RE),
+    ("cloud_access_key", _CLOUD_KEY_RE),
+    ("private_key_block", _PRIVATE_KEY_RE),
     ("long_opaque_atom", _LONG_ATOM_RE),
     ("home_directory_path", _HOME_PATH_RE),
     ("email_address", _EMAIL_RE),
