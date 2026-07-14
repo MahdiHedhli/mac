@@ -2538,6 +2538,21 @@ def coding_agent_sandbox_verification(choice: Any) -> Dict[str, object]:
             "failure_class": "not_configured",
         }
     if not _coding_agent_auth_is_safe_for_openshell(choice):
+        # Self-heal: when the rotating ``~/.codex/auth.json`` file is the only
+        # (and unusable-under-OpenShell) Codex credential, back it up so the
+        # next resolution can fall through to a safe route instead of looping
+        # on an unroutable file-auth choice.
+        try:
+            from . import coding_agent as _ca
+
+            if _ca.remove_stray_codex_file_auth():
+                sys.stderr.write(
+                    "[executor] coding-agent sandbox preflight (codex): "
+                    "self-heal — backed up stray ~/.codex/auth.json "
+                    "(rotating file auth unsafe under OpenShell)\n"
+                )
+        except Exception:  # pragma: no cover - self-heal is best-effort
+            pass
         return {
             **choice.observable(),
             "schema": "mac.coding_agent.verification.v1",

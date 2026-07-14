@@ -35,6 +35,7 @@ import json
 import os
 import re
 import shlex
+import time
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Callable, Dict, List, Mapping, Optional, Tuple
@@ -49,6 +50,7 @@ __all__ = [
     "PREFERENCE_ENV",
     "FORCE_ENV",
     "AGENT_PRIORITY",
+    "remove_stray_codex_file_auth",
 ]
 
 #: Master on/off for coding-agent preference. Default ON. Falsy means no coding
@@ -635,6 +637,41 @@ def coding_agent_argv(
         # Insert right after the binary so it precedes the `-p <prompt>` tail.
         argv = [argv[0], "--mcp-config", mcp_config_path, *argv[1:]]
     return argv
+
+
+def remove_stray_codex_file_auth(home: Optional[Path] = None) -> bool:
+    """Self-heal a stray, unsafe Codex file-auth credential.
+
+    ``~/.codex/auth.json`` holds Codex's *rotating* OAuth refresh-token store.
+    Under OpenShell it cannot be copied into a sandbox safely (see
+    :func:`mac.executor_sandbox._coding_agent_auth_is_safe_for_openshell`). When
+    it is the *only* available Codex credential — i.e. none of
+    ``MAC_CODEX_TOKEN`` / ``CODEX_API_KEY`` / ``OPENAI_API_KEY`` are set — the
+    file-auth route is both selected and unusable, blocking the coding route.
+
+    Rename the file to ``~/.codex/auth.json.bak-<timestamp>`` (preserving a
+    backup rather than deleting it) so the next resolution falls through to a
+    non-rotating credential or fails closed legibly. Return ``True`` when a
+    backup was taken, ``False`` otherwise (env auth present, file missing, or
+    the rename failed).
+    """
+    home = Path.home() if home is None else home
+    env = os.environ
+    for key in ("MAC_CODEX_TOKEN", "CODEX_API_KEY", "OPENAI_API_KEY"):
+        if str(env.get(key) or "").strip():
+            return False
+    auth = home / ".codex" / "auth.json"
+    try:
+        if not auth.is_file() or auth.stat().st_size <= 0:
+            return False
+    except OSError:
+        return False
+    backup = auth.with_name("auth.json.bak-%s" % time.strftime("%Y%m%dT%H%M%SZ", time.gmtime()))
+    try:
+        auth.rename(backup)
+    except OSError:
+        return False
+    return True
 
 
 def _describe(env: Optional[Mapping[str, str]] = None) -> str:
