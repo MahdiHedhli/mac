@@ -4249,3 +4249,134 @@ def test_git_finalizer_emits_all_phase_lifecycle_events(tmp_path, monkeypatch):
     assert any(event == "finalizer_completed" for event, _ in events)
     manifest = json.loads((ws / "mac-evidence.json").read_text(encoding="utf-8"))
     assert manifest["repo"]["pushed"] is True
+
+
+# ---------------------------------------------------------------------------
+# _run_executor review-path memory feed (deployment-lessons injection)
+# ---------------------------------------------------------------------------
+
+
+def _patch_run_executor_review(monkeypatch, tmp_path: Path):
+    """Minimal monkeypatches so ``_run_executor`` runs its review branch in a
+    unit test.  Returns a shared state dict for introspection.
+
+    The patched ``_invoke_agent`` mirrors the real signature:
+        _invoke_agent(runner, prompt, workspace, audit_id, opts) -> result
+    """
+    state: dict = {
+        "prompts": [],
+        "review_lessons": [],
+        "telemetry": [],
+        "verdict_calls": [],
+    }
+
+    def fake_build_review_prompt(task, task_workspace, review_context, lessons=None):
+        state["review_lessons"].append(list(lessons or []))
+        return "review prompt text"
+
+    def fake_invoke_agent(runner, prompt, workspace, audit_id, opts):
+        state["prompts"].append(prompt)
+        return _FakeResult(0)
+
+    def fake_emit(event, **kwargs):
+        state["telemetry"].append((event, kwargs))
+        return True
+
+    monkeypatch.setattr(te, "build_review_prompt", fake_build_review_prompt)
+    monkeypatch.setattr(te, "_invoke_agent", fake_invoke_agent)
+    monkeypatch.setattr(te, "emit_telemetry", fake_emit)
+    monkeypatch.setattr(te, "_openshell_enabled", lambda: False)
+    monkeypatch.setattr(te, "_openshell_required_for_local_agent", lambda: False)
+    monkeypatch.setattr(te, "_review_experiment_assignment", lambda t: {})
+    monkeypatch.setattr(te, "run_deterministic_review_verdict", lambda *a, **kw: None)
+    monkeypatch.setattr(te, "write_fallback_evidence_manifest", lambda *a, **kw: None)
+    monkeypatch.setattr(te, "_manifest_is_complete", lambda *a, **kw: True)
+    return state
+
+
+def _run_review(monkeypatch, tmp_path, *, task_id="task_review001"):
+    state = _patch_run_executor_review(monkeypatch, tmp_path)
+    rc = te._run_executor(
+        runner=lambda *a, **kw: _FakeResult(0),
+        task={"id": task_id, "title": "Review a change", "project": "demo"},
+        task_file=tmp_path / "task.json",
+        task_workspace=tmp_path,
+        task_id=task_id,
+        review_context={"task_id": "task_original", "executor_evidence_id": "ev1", "review_id": "r1"},
+        is_review=True,
+    )
+    return state, rc
+
+
+def test_run_executor_review_recalls_and_injects_lessons(monkeypatch, tmp_path):
+    """The review branch must recall deployment + prior-attempt lessons and pass
+    the combined list to build_review_prompt, and report the count in telemetry."""
+    recall_calls: dict = {"deployment": [], "prior": []}
+
+    def fake_recall_deployment(task):
+        recall_calls["deployment"].append(task)
+        return ["deploy check failed last time", "run the contract tests"]
+
+    def fake_recall_prior(task):
+        recall_calls["prior"].append(task)
+        return ["prior attempt left the worktree dirty"]
+
+    monkeypatch.setattr(te, "recall_deployment_lessons", fake_recall_deployment)
+    monkeypatch.setattr(te, "recall_prior_attempt_lessons", fake_recall_prior)
+
+    state, rc = _run_review(monkeypatch, tmp_path)
+
+    assert rc == 0
+    # Both recall functions were consulted exactly once on the review path.
+    assert len(recall_calls["deployment"]) == 1
+    assert len(recall_calls["prior"]) == 1
+
+    # The combined, de-duplicated lessons were handed to build_review_prompt,
+    # with the prior-attempt lesson leading the project-wide lessons.
+    assert state["review_lessons"] == [
+        [
+            "prior attempt left the worktree dirty",
+            "deploy check failed last time",
+            "run the contract tests",
+        ]
+    ]
+
+    # The `started` telemetry reflects the recalled-lesson count.
+    started = [kw for event, kw in state["telemetry"] if event == "started"]
+    assert started, "expected a 'started' telemetry event on the review path"
+    assert started[0]["kind"] == "review"
+    assert started[0]["recalled_lessons"] == 3
+
+
+def test_run_executor_review_dedupes_overlapping_lessons(monkeypatch, tmp_path):
+    """A lesson present in both recall sources is counted once and ordered after
+    the prior-attempt entries."""
+    monkeypatch.setattr(
+        te, "recall_prior_attempt_lessons", lambda task: ["shared lesson"]
+    )
+    monkeypatch.setattr(
+        te,
+        "recall_deployment_lessons",
+        lambda task: ["shared lesson", "unique project lesson"],
+    )
+
+    state, rc = _run_review(monkeypatch, tmp_path, task_id="task_review002")
+
+    assert rc == 0
+    assert state["review_lessons"] == [["shared lesson", "unique project lesson"]]
+    started = [kw for event, kw in state["telemetry"] if event == "started"]
+    assert started[0]["recalled_lessons"] == 2
+
+
+def test_run_executor_review_no_lessons_reports_zero(monkeypatch, tmp_path):
+    """When neither recall source returns lessons, build_review_prompt receives an
+    empty list and telemetry reports recalled_lessons=0."""
+    monkeypatch.setattr(te, "recall_prior_attempt_lessons", lambda task: [])
+    monkeypatch.setattr(te, "recall_deployment_lessons", lambda task: [])
+
+    state, rc = _run_review(monkeypatch, tmp_path, task_id="task_review003")
+
+    assert rc == 0
+    assert state["review_lessons"] == [[]]
+    started = [kw for event, kw in state["telemetry"] if event == "started"]
+    assert started[0]["recalled_lessons"] == 0
