@@ -228,6 +228,40 @@ def detect_hardware() -> Dict[str, Any]:
     return info
 
 
+# Map a detected accelerator onto the dispatch capability strings the hub uses
+# to route GPU/compute work. Kept as data so the mapping is auditable and easy
+# to extend when a new accelerator family is added to detect_hardware().
+_ACCELERATOR_CAPABILITIES: Dict[str, tuple] = {
+    "cuda": ("gpu", "cuda"),
+    "metal": ("gpu", "metal"),
+}
+
+
+def capabilities_from_hardware(hardware: Dict[str, Any]) -> list[str]:
+    """Derive dispatch capability strings from a hardware snapshot.
+
+    Best-effort and NEVER raises: any malformed or missing input yields ``[]``
+    so a bad snapshot can never break agent registration or a heartbeat. The
+    mapping is fact-driven — e.g. ``accelerator="cuda"`` -> ``["gpu", "cuda"]``,
+    ``accelerator="metal"`` -> ``["gpu", "metal"]``, and ``accelerator="none"``
+    (or an unknown accelerator) -> ``[]``. Returned in a stable, de-duplicated
+    order so callers can merge it deterministically.
+    """
+    try:
+        if not isinstance(hardware, dict):
+            return []
+        accelerator = hardware.get("accelerator")
+        if not isinstance(accelerator, str):
+            return []
+        capabilities: list[str] = []
+        for capability in _ACCELERATOR_CAPABILITIES.get(accelerator.strip().lower(), ()):
+            if capability not in capabilities:
+                capabilities.append(capability)
+        return capabilities
+    except Exception:  # noqa: BLE001 - capability derivation must never raise
+        return []
+
+
 def summarize(hardware: Optional[Dict[str, Any]]) -> str:
     """One-line human summary for `mac agent hardware`."""
     if not isinstance(hardware, dict):

@@ -387,6 +387,26 @@ def _worker_source_state(repo: Path) -> JsonDict:
     return state
 
 
+def _merge_capabilities(
+    existing: Optional[List[str]], derived: Optional[List[str]]
+) -> List[str]:
+    """Merge two capability lists, preserving order and de-duplicating.
+
+    Existing (caller-supplied) capabilities keep their position and precedence;
+    derived capabilities are appended only when not already present. Non-string
+    or empty entries are dropped so a bad snapshot cannot inject junk. Never
+    raises — capability wiring must never break registration or a heartbeat.
+    """
+    merged: List[str] = []
+    for capability in list(existing or []) + list(derived or []):
+        if not isinstance(capability, str):
+            continue
+        name = capability.strip()
+        if name and name not in merged:
+            merged.append(name)
+    return merged
+
+
 def register_worker(
     client: MacApiClient,
     hostname: Optional[str] = None,
@@ -410,10 +430,19 @@ def register_worker(
     # it in the registry so the fleet OWNS a hardware inventory (vs hand notes
     # that drift and get an agent's silicon wrong). Best-effort — the probe never
     # blocks registration.
+    capabilities = list(capabilities or [])
     try:
-        from mac.hardware import detect_hardware
+        from mac.hardware import capabilities_from_hardware, detect_hardware
 
-        resources = {**(resources or {}), "hardware": detect_hardware()}
+        hardware = detect_hardware()
+        resources = {**(resources or {}), "hardware": hardware}
+        # Merge hardware-derived dispatch capabilities (e.g. a CUDA GPU adds
+        # ["gpu", "cuda"]) into the caller-supplied list, de-duplicated and in a
+        # stable order, so the hub can route compute work from detected facts
+        # rather than hand-maintained capability lists.
+        capabilities = _merge_capabilities(
+            capabilities, capabilities_from_hardware(hardware)
+        )
     except Exception:  # noqa: BLE001 - hardware probe must never fail registration
         pass
     # media-01 capability self-advertisement: a GPU agent announces the media ops
@@ -3586,6 +3615,49 @@ class MacWorker(DebugTerminalMixin, ReflectMixin, DirectableMixin, RepoPrepMixin
         )
         if self.running_digest and not self._declared_digest:
             self._declared_digest = True
+        # Refresh hardware-derived dispatch capabilities so the hub sees an
+        # accurate GPU/compute profile when hardware changes under a running
+        # agent (e.g. a GPU is attached or a driver comes online). Best-effort:
+        # a probe or API hiccup must never break the liveness heartbeat.
+        self._refresh_hardware_capabilities()
+
+    def _refresh_hardware_capabilities(self) -> None:
+        """Re-detect hardware and, if it adds dispatch capabilities the hub does
+        not yet record for this agent, re-register the merged set. Best-effort —
+        never raises so a heartbeat cannot fail on a hardware/API hiccup."""
+        try:
+            from mac.hardware import capabilities_from_hardware, detect_hardware
+
+            derived = capabilities_from_hardware(detect_hardware())
+            if not derived:
+                return
+            agent = self.client.get("/agents/%s" % quote(self.agent_id, safe=""))
+            if not isinstance(agent, dict):
+                return
+            existing = agent.get("capabilities")
+            existing = existing if isinstance(existing, list) else []
+            merged = _merge_capabilities(existing, derived)
+            if merged == _merge_capabilities(existing, []):
+                # Nothing new to advertise; skip the re-register write.
+                return
+            machine_id = agent.get("machine_id")
+            name = agent.get("name")
+            if not machine_id or not name:
+                return
+            resources = agent.get("resources")
+            resources = resources if isinstance(resources, dict) else {}
+            self.client.post(
+                "/agents",
+                {
+                    "machine_id": machine_id,
+                    "name": name,
+                    "agent_id": self.agent_id,
+                    "capabilities": merged,
+                    "resources": resources,
+                },
+            )
+        except Exception:  # noqa: BLE001 - capability refresh is best-effort
+            return
 
     def _maybe_command_inventory_resources(self) -> Optional[JsonDict]:
         interval = _env_float(

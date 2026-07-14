@@ -3014,10 +3014,13 @@ def test_mac_worker_declares_running_digest_on_first_heartbeat(tmp_path: Path):
     assert by_digest[runtime.digest]["count"] == 1
 
 
-def test_register_worker_creates_identity_then_worker_claims_tasks(tmp_path: Path):
+def test_register_worker_creates_identity_then_worker_claims_tasks(tmp_path: Path, monkeypatch):
     cp = ControlPlane.in_memory()
     client = TestClient(create_app(control_plane=cp))
     api = MacApiClient("http://mac.test", transport=api_transport(client))
+    # Pin the hardware probe so the capability assertion is host-independent:
+    # a machine with a real GPU would otherwise merge extra dispatch caps.
+    monkeypatch.setattr("mac.hardware.detect_hardware", lambda: {"accelerator": "none"})
 
     registered = register_worker(
         api,
@@ -3059,6 +3062,7 @@ def test_register_worker_reports_command_inventory_without_command_capability(
         path.chmod(0o755)
     monkeypatch.setenv("PATH", str(bin_dir))
     monkeypatch.setenv("MAC_WORKER_COMMAND_INVENTORY_MAX", "not-an-int")
+    monkeypatch.setattr("mac.hardware.detect_hardware", lambda: {"accelerator": "none"})
 
     registered = register_worker(
         api,
@@ -3665,3 +3669,152 @@ def test_dispatch_gate_allows_agent_with_cargo_for_cargo_task():
         "task that requires cargo"
     )
     assert assignment["task"]["id"] == task.id
+
+
+class _CapabilityRecordingClient:
+    """Minimal MacApiClient stand-in that records POSTs and serves a mutable
+    agent row for GET /agents/<id>, so capability wiring can be asserted without
+    a live hub."""
+
+    def __init__(self, agent_row: Optional[Dict[str, Any]] = None):
+        self.posts: list[tuple[str, Dict[str, Any]]] = []
+        self.agent_row = agent_row or {}
+
+    def post(self, path: str, payload: Dict[str, Any]) -> Dict[str, Any]:
+        self.posts.append((path, payload))
+        if path == "/machines":
+            return {"id": payload.get("machine_id", "machine-1")}
+        if path == "/agents":
+            return {"id": payload.get("agent_id", "agent-1")}
+        return {}
+
+    def get(self, path: str) -> Dict[str, Any]:
+        return self.agent_row
+
+
+def _quiet_worker_side_effects(monkeypatch):
+    """Neutralise register_worker's unrelated probes (command inventory, media
+    routes) so a capability assertion is deterministic and host-independent."""
+    monkeypatch.setattr(
+        "mac.worker._resources_with_command_inventory",
+        lambda resources, *a, **k: resources or {},
+    )
+    monkeypatch.setattr(
+        "mac.worker._build_willing_media_routes", lambda host, hw: []
+    )
+
+
+def test_register_worker_merges_cuda_capabilities_deduplicated(monkeypatch):
+    _quiet_worker_side_effects(monkeypatch)
+    monkeypatch.setattr(
+        "mac.hardware.detect_hardware",
+        lambda: {"accelerator": "cuda", "os": "linux", "arch": "aarch64"},
+    )
+    client = _CapabilityRecordingClient()
+
+    register_worker(
+        client,
+        hostname="gpu-host",
+        agent_name="gpu-worker",
+        capabilities=["python", "gpu"],
+    )
+
+    agent_post = next(payload for path, payload in client.posts if path == "/agents")
+    # Existing caps keep their order; the new hardware cap is appended once.
+    assert agent_post["capabilities"] == ["python", "gpu", "cuda"]
+    assert agent_post["resources"]["hardware"]["accelerator"] == "cuda"
+
+
+def test_register_worker_no_accelerator_leaves_capabilities_untouched(monkeypatch):
+    _quiet_worker_side_effects(monkeypatch)
+    monkeypatch.setattr(
+        "mac.hardware.detect_hardware", lambda: {"accelerator": "none"}
+    )
+    client = _CapabilityRecordingClient()
+
+    register_worker(
+        client,
+        hostname="cpu-host",
+        agent_name="cpu-worker",
+        capabilities=["python"],
+    )
+
+    agent_post = next(payload for path, payload in client.posts if path == "/agents")
+    assert agent_post["capabilities"] == ["python"]
+
+
+def test_register_worker_survives_hardware_probe_exception(monkeypatch):
+    _quiet_worker_side_effects(monkeypatch)
+
+    def _boom():
+        raise RuntimeError("nvidia-smi exploded")
+
+    monkeypatch.setattr("mac.hardware.detect_hardware", _boom)
+    client = _CapabilityRecordingClient()
+
+    register_worker(
+        client,
+        hostname="cpu-host",
+        agent_name="cpu-worker",
+        capabilities=["python"],
+    )
+
+    agent_post = next(payload for path, payload in client.posts if path == "/agents")
+    assert agent_post["capabilities"] == ["python"]
+
+
+def test_heartbeat_reregisters_when_hardware_adds_capabilities(tmp_path: Path, monkeypatch):
+    monkeypatch.setattr(
+        "mac.hardware.detect_hardware", lambda: {"accelerator": "cuda"}
+    )
+    client = _CapabilityRecordingClient(
+        agent_row={
+            "id": "gpu-worker",
+            "machine_id": "machine-1",
+            "name": "gpu-worker",
+            "capabilities": ["python"],
+            "resources": {"hardware": {"accelerator": "cuda"}},
+        }
+    )
+    worker = MacWorker(client, "gpu-worker", tmp_path, lambda *_a: None)
+
+    worker._heartbeat()
+
+    reregisters = [payload for path, payload in client.posts if path == "/agents"]
+    assert len(reregisters) == 1
+    assert reregisters[0]["capabilities"] == ["python", "gpu", "cuda"]
+    assert reregisters[0]["agent_id"] == "gpu-worker"
+
+
+def test_heartbeat_skips_reregister_when_capabilities_unchanged(tmp_path: Path, monkeypatch):
+    monkeypatch.setattr(
+        "mac.hardware.detect_hardware", lambda: {"accelerator": "cuda"}
+    )
+    client = _CapabilityRecordingClient(
+        agent_row={
+            "id": "gpu-worker",
+            "machine_id": "machine-1",
+            "name": "gpu-worker",
+            "capabilities": ["python", "gpu", "cuda"],
+            "resources": {},
+        }
+    )
+    worker = MacWorker(client, "gpu-worker", tmp_path, lambda *_a: None)
+
+    worker._heartbeat()
+
+    assert not any(path == "/agents" for path, _ in client.posts)
+
+
+def test_heartbeat_capability_refresh_never_raises(tmp_path: Path, monkeypatch):
+    def _boom():
+        raise RuntimeError("probe blew up")
+
+    monkeypatch.setattr("mac.hardware.detect_hardware", _boom)
+    client = _CapabilityRecordingClient(agent_row={})
+    worker = MacWorker(client, "gpu-worker", tmp_path, lambda *_a: None)
+
+    # Must not raise even though the hardware probe throws.
+    worker._heartbeat()
+
+    assert not any(path == "/agents" for path, _ in client.posts)

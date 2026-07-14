@@ -352,3 +352,53 @@ def test_is_unified_memory_gpu():
     assert hw._is_unified_memory_gpu("nvidia gb10") is True
     assert hw._is_unified_memory_gpu("NVIDIA GeForce RTX 5090") is False
     assert hw._is_unified_memory_gpu("NVIDIA RTX PRO 6000 Blackwell") is False
+
+
+def test_capabilities_from_hardware_cuda():
+    assert hw.capabilities_from_hardware({"accelerator": "cuda"}) == ["gpu", "cuda"]
+
+
+def test_capabilities_from_hardware_metal():
+    assert hw.capabilities_from_hardware({"accelerator": "metal"}) == ["gpu", "metal"]
+
+
+def test_capabilities_from_hardware_none_is_empty():
+    assert hw.capabilities_from_hardware({"accelerator": "none"}) == []
+
+
+def test_capabilities_from_hardware_uses_full_snapshot():
+    # A realistic snapshot shape (as produced by detect_hardware) maps cleanly.
+    info = {
+        "schema": hw.SCHEMA,
+        "os": "linux",
+        "arch": "aarch64",
+        "cpu_count": 20,
+        "memory_mb": 122000,
+        "accelerator": "cuda",
+        "gpu": {"accelerator": "cuda", "name": "NVIDIA GB10"},
+    }
+    assert hw.capabilities_from_hardware(info) == ["gpu", "cuda"]
+
+
+def test_capabilities_from_hardware_unknown_accelerator_is_empty():
+    assert hw.capabilities_from_hardware({"accelerator": "tpu"}) == []
+    assert hw.capabilities_from_hardware({"accelerator": ""}) == []
+
+
+def test_capabilities_from_hardware_is_case_insensitive_and_trims():
+    assert hw.capabilities_from_hardware({"accelerator": "  CUDA "}) == ["gpu", "cuda"]
+    assert hw.capabilities_from_hardware({"accelerator": "Metal"}) == ["gpu", "metal"]
+
+
+def test_capabilities_from_hardware_never_raises_on_bad_input():
+    assert hw.capabilities_from_hardware(None) == []  # type: ignore[arg-type]
+    assert hw.capabilities_from_hardware({}) == []
+    assert hw.capabilities_from_hardware({"accelerator": 123}) == []  # type: ignore[dict-item]
+    assert hw.capabilities_from_hardware("not-a-dict") == []  # type: ignore[arg-type]
+    assert hw.capabilities_from_hardware([]) == []  # type: ignore[arg-type]
+
+
+def test_capabilities_from_hardware_result_is_deduplicated():
+    caps = hw.capabilities_from_hardware({"accelerator": "cuda"})
+    assert caps == sorted(set(caps), key=caps.index)
+    assert len(caps) == len(set(caps))
