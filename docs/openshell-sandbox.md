@@ -219,7 +219,7 @@ the sandbox**:
 
 1. **Binary present** — `claude` / `codex` / `cursor-agent` is in the sandbox
    image (or uploaded via `MAC_OPENSHELL_CREATE_ARGS`). The standard MAC image
-   installs `codex`.
+   installs pinned `claude` and `codex` CLIs.
 2. **Credentials reachable and durable** — supported environment routes
    (`ANTHROPIC_API_KEY`, `ANTHROPIC_AUTH_TOKEN`, `CLAUDE_CODE_OAUTH_TOKEN`,
    `CURSOR_API_KEY`, `MAC_CODEX_TOKEN`, `CODEX_API_KEY`, `OPENAI_API_KEY`) are

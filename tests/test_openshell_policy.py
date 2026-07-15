@@ -96,6 +96,20 @@ def test_real_operator_template_renders(tmp_path):
         for endpoint in doc["network_policies"]["python_packages"]["endpoints"]
     }
     assert {"pypi.org", "files.pythonhosted.org"} <= package_hosts
+    claude = doc["network_policies"]["claude_provider"]
+    assert claude["endpoints"] == [
+        {
+            "host": "api.anthropic.com",
+            "port": 443,
+            "protocol": "rest",
+            "enforcement": "enforce",
+            "access": "full",
+        }
+    ]
+    assert {item["path"] for item in claude["binaries"]} == {
+        "/usr/bin/claude",
+        "/usr/lib/node_modules/@anthropic-ai/claude-code/bin/claude.exe",
+    }
     # operator policy is best_effort (OpenShell egress-proxy incompatibility with
     # hard_requirement); the executor's Landlock precheck recovers fail-closed.
     assert doc["landlock"]["compatibility"] == "best_effort"

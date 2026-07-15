@@ -93,6 +93,23 @@ network_policies:
     binaries:
       - { path: __RUNTIME_PY__ }
 
+  # --- Claude Code provider egress for repository-editing tasks. ---
+  # Nonessential telemetry, error reporting, bug submission, and auto-updates
+  # are disabled in the runtime image, so the confined CLI only needs the
+  # Anthropic inference endpoint. Both the npm launcher and its resolved native
+  # executable are listed so binary scoping survives the symlink handoff.
+  claude_provider:
+    name: claude-provider
+    endpoints:
+      - host: api.anthropic.com
+        port: 443
+        protocol: rest
+        enforcement: enforce
+        access: full
+    binaries:
+      - { path: /usr/bin/claude }
+      - { path: /usr/lib/node_modules/@anthropic-ai/claude-code/bin/claude.exe }
+
   # --- Codex CLI provider egress for repository-editing tasks. ---
   # The CLI is a Node program. Both the symlink launcher and node itself are
   # listed so policy enforcement remains correct regardless of exec handoff.

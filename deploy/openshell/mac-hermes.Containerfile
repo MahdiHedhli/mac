@@ -22,8 +22,8 @@ ENV DEBIAN_FRONTEND=noninteractive
 
 # iproute2: OpenShell's network-isolation proxy requires `ip` ("trusted ip
 #   helper not found" otherwise). git/curl/gh: task work + git push egress.
-# codex: repository-editing agent for confined coding tasks. codegraph: local
-# codebase indexing and inspection baseline for agent work.
+# claude/codex: repository-editing agents for confined coding tasks. codegraph:
+# local codebase indexing and inspection baseline for agent work.
 # bash >=5.2: the explicit task-runtime shell contract.  Do not rely on the
 # base image carrying Bash transitively; executor and verification commands
 # invoke /bin/bash and deployment fails if its version/features are unsuitable.
@@ -41,6 +41,7 @@ ENV DEBIAN_FRONTEND=noninteractive
 #   v22.13"), which silently breaks every `pnpm install` repo bootstrap.
 # sandbox user/group: OpenShell refuses any image lacking a `sandbox` user.
 ARG GH_VERSION="2.95.0"
+ARG CLAUDE_CODE_VERSION="2.1.207"
 ARG CODEGRAPH_VERSION="v1.1.6"
 COPY .mac-openshell-build-assets /tmp/mac-openshell-build-assets
 COPY deploy/verify-bash-contract.sh /usr/local/bin/mac-verify-bash-contract
@@ -55,6 +56,7 @@ RUN apt-get update \
     && tar -xzf /tmp/mac-openshell-build-assets/gh.tgz -C /tmp \
     && install -m755 "/tmp/gh_${GH_VERSION}_linux_${gh_arch}/bin/gh" /usr/local/bin/gh \
     && rm -rf "/tmp/gh_${GH_VERSION}_linux_${gh_arch}" \
+    && npm install -g "@anthropic-ai/claude-code@${CLAUDE_CODE_VERSION}" \
     && npm install -g @openai/codex@0.140.0 \
     && npm install -g pnpm \
     && install -m755 /tmp/mac-openshell-build-assets/lein /usr/local/bin/lein \
@@ -89,6 +91,8 @@ RUN printf '%s\n' \
       > /etc/npmrc \
     && chmod 0644 /etc/npmrc
 ENV NPM_CONFIG_GLOBALCONFIG=/etc/npmrc \
+    CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1 \
+    DISABLE_AUTOUPDATER=1 \
     npm_config_network_concurrency=2 \
     npm_config_fetch_retries=6 \
     npm_config_fetch_retry_mintimeout=20000 \

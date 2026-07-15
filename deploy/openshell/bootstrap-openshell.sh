@@ -15,6 +15,7 @@
 # Knobs (env):
 #   OPENSHELL_VERSION   default 0.0.72        — CLI + gateway version (must match)
 #   GH_VERSION          default 2.95.0        — GitHub CLI version in runtime image
+#   CLAUDE_CODE_VERSION default 2.1.207       — Claude Code version in runtime image
 #   CODEGRAPH_VERSION   default v1.1.6        — CodeGraph version in runtime image
 #   MAC_HOME            default $HOME/.mac
 #   MAC_SRC             default $MAC_HOME/src/mac    — mac source tree (image build context)
@@ -28,6 +29,7 @@ set -euo pipefail
 
 OPENSHELL_VERSION="${OPENSHELL_VERSION:-0.0.72}"
 GH_VERSION="${GH_VERSION:-2.95.0}"
+CLAUDE_CODE_VERSION="${CLAUDE_CODE_VERSION:-2.1.207}"
 CODEGRAPH_VERSION="${CODEGRAPH_VERSION:-v1.1.6}"
 MAC_HOME="${MAC_HOME:-$HOME/.mac}"
 MAC_SRC="${MAC_SRC:-$MAC_HOME/src/mac}"
@@ -52,7 +54,8 @@ build_runtime_image() {
   builder="$(cd "$(dirname "$0")" && pwd)/build-runtime-image.sh"
   image_source_sha="$(git -C "$MAC_SRC" rev-parse HEAD 2>/dev/null || true)"
   log "building $OSH_IMAGE_TAG with Docker Engine/Moby from $MAC_SRC"
-  GH_VERSION="$GH_VERSION" CODEGRAPH_VERSION="$CODEGRAPH_VERSION" \
+  GH_VERSION="$GH_VERSION" CLAUDE_CODE_VERSION="$CLAUDE_CODE_VERSION" \
+    CODEGRAPH_VERSION="$CODEGRAPH_VERSION" \
     MAC_SRC="$MAC_SRC" OSH_DOCKER_BIN="$OSH_DOCKER_BIN" \
     OSH_IMAGE_TAG="$OSH_IMAGE_TAG" MAC_IMAGE_SOURCE_SHA="$image_source_sha" \
     MAC_IMAGE_SOURCE_SHA_FILE="$OSH_DIR/image-source-sha" /bin/bash "$builder"
@@ -210,9 +213,9 @@ EOF
     if "$OSH_CLI" sandbox create --no-auto-providers --policy "$MAC_HOME/openshell-policy.yaml" --name "$sm" \
         --label mac.owner=mac --label mac.kind=runtime-smoke --label "mac.pid=$$" --label mac.keep=false \
         --from "$OSH_IMAGE_TAG" --env HOME=/tmp \
-        -- /bin/bash -c 'set -euo pipefail; /usr/local/bin/mac-verify-bash-contract; command -v gh; command -v codegraph; command -v python3; /opt/mac-venv/bin/python -c "import mac.agent_command"' >"$OSH_DIR/runtime-image-smoke.log" 2>&1; then
+        -- /bin/bash -c 'set -euo pipefail; /usr/local/bin/mac-verify-bash-contract; command -v gh; command -v claude; claude --version; command -v codex; codex --version; command -v codegraph; command -v python3; /opt/mac-venv/bin/python -c "import mac.agent_command"' >"$OSH_DIR/runtime-image-smoke.log" 2>&1; then
       "$OSH_CLI" sandbox delete "$sm" >/dev/null 2>&1 || true
-      log "runtime image smoke: Bash >=5.2 plus gh/codegraph/python visible through OpenShell on Docker Desktop"
+      log "runtime image smoke: Bash >=5.2 plus gh/claude/codex/codegraph/python visible through OpenShell on Docker Desktop"
     else
       "$OSH_CLI" sandbox delete "$sm" >/dev/null 2>&1 || true
       echo "ERROR: OpenShell smoke failed; see $OSH_DIR/runtime-image-smoke.log" >&2; tail -40 "$OSH_DIR/runtime-image-smoke.log" >&2; exit 1
@@ -329,10 +332,10 @@ validate_openshell_runtime_image() {
       --from "$OSH_IMAGE_TAG" \
       "${gpu_flag[@]}" \
       --env HOME=/tmp \
-      -- /bin/bash -c 'set -euo pipefail; /usr/local/bin/mac-verify-bash-contract; command -v gh; gh --version | head -1; command -v codex; codex --version; command -v codegraph; codegraph --version; /opt/mac-venv/bin/python -c "import mac.agent_command"' \
+      -- /bin/bash -c 'set -euo pipefail; /usr/local/bin/mac-verify-bash-contract; command -v gh; gh --version | head -1; command -v claude; claude --version; command -v codex; codex --version; command -v codegraph; codegraph --version; /opt/mac-venv/bin/python -c "import mac.agent_command"' \
       > "$smoke_log" 2>&1; then
     "$BIN/openshell" sandbox delete "$smoke_name" >/dev/null 2>&1 || true
-    log "runtime image smoke: Bash >=5.2 plus gh/codex/codegraph visible through OpenShell"
+    log "runtime image smoke: Bash >=5.2 plus gh/claude/codex/codegraph visible through OpenShell"
   else
     rc=$?
     "$BIN/openshell" sandbox delete "$smoke_name" >/dev/null 2>&1 || true

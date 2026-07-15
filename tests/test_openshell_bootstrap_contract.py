@@ -29,7 +29,7 @@ def test_openshell_bootstrap_is_docker_engine_only():
     )
     assert "podman load" in script
     assert (
-        "runtime image smoke: Bash >=5.2 plus gh/codex/codegraph visible through OpenShell"
+        "runtime image smoke: Bash >=5.2 plus gh/claude/codex/codegraph visible through OpenShell"
         in script
     )
     assert "run_live_confinement_probe" in script
@@ -126,9 +126,14 @@ def test_openshell_image_installs_codegraph_baseline():
     ).read_text(encoding="utf-8")
 
     assert 'CODEGRAPH_VERSION="${CODEGRAPH_VERSION:-v1.1.6}"' in bootstrap
+    assert 'CLAUDE_CODE_VERSION="${CLAUDE_CODE_VERSION:-2.1.207}"' in bootstrap
     assert "prefetching pinned runtime-image assets on the host" in builder
     assert "codegraph-linux-${codegraph_arch}.tar.gz" in builder
     assert 'ARG CODEGRAPH_VERSION="v1.1.6"' in containerfile
+    assert 'ARG CLAUDE_CODE_VERSION="2.1.207"' in containerfile
+    assert '"@anthropic-ai/claude-code@${CLAUDE_CODE_VERSION}"' in containerfile
+    assert "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1" in containerfile
+    assert "DISABLE_AUTOUPDATER=1" in containerfile
     assert (
         "COPY .mac-openshell-build-assets /tmp/mac-openshell-build-assets"
         in containerfile
@@ -177,6 +182,7 @@ def test_openshell_image_assets_are_prefetched_and_always_cleaned_up():
     assert "codegraph.tgz" in script
     assert "trap cleanup EXIT" in script
     assert '--build-arg "GH_VERSION=$GH_VERSION"' in script
+    assert '--build-arg "CLAUDE_CODE_VERSION=$CLAUDE_CODE_VERSION"' in script
     assert '--build-arg "CODEGRAPH_VERSION=$CODEGRAPH_VERSION"' in script
     assert 'MAC_IMAGE_SOURCE_SHA_FILE="$OSH_DIR/image-source-sha"' in bootstrap
     assert 'mv -f "$marker_tmp" "$MAC_IMAGE_SOURCE_SHA_FILE"' in script
